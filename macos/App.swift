@@ -29,7 +29,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         if let button = item.button {
-            button.image = Self.portIcon()
+            button.image = Self.portIcon
             button.toolTip = "PortPeek"
             button.setAccessibilityLabel("PortPeek")
             button.target = self
@@ -46,10 +46,12 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             openWindow: { [weak self] row in self?.openWindow(selecting: row) },
             quit: { NSApp.terminate(nil) }
         ))
+        // AppKit positions the popover before SwiftUI lays out its content.
+        popover.contentSize = StatusContent.size
         openWindow(selecting: nil)
     }
 
-    private static func portIcon() -> NSImage {
+    static let portIcon: NSImage = {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             NSColor.black.set()
             let mark = NSBezierPath()
@@ -71,7 +73,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         }
         image.isTemplate = true
         return image
-    }
+    }()
 
     func applicationDidBecomeActive(_ notification: Notification) {
         becameActiveAt = ProcessInfo.processInfo.systemUptime
@@ -162,7 +164,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
 
     private func openWindow(selecting row: PortRow?) {
         popover.performClose(nil)
-        if let row { store.selectedID = row.id }
+        if let row { store.showInWindow(row) }
         let window = mainWindow ?? makeMainWindow()
         mainWindow = window
         if window.isMiniaturized { window.deminiaturize(nil) }
@@ -176,16 +178,17 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     }
 
     private func makeMainWindow() -> NSWindow {
-        let frame = NSRect(x: 0, y: 0, width: 860, height: 550)
+        let frame = NSRect(x: 0, y: 0, width: 880, height: 560)
         let window = NSWindow(contentRect: frame,
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "PortPeek"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         let content = NSHostingController(rootView: WindowContent(store: store))
-        content.sizingOptions = []
+        content.sizingOptions = [.minSize]
         window.contentViewController = content
-        window.contentMinSize = NSSize(width: 610, height: 375)
         window.setContentSize(frame.size)
         window.center()
         window.setFrameAutosaveName("PortPeek.MainWindow")

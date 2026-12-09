@@ -51,7 +51,7 @@ export GOOS=darwin CGO_ENABLED=0
 # when the user's developer-tools cache is read-only.
 swift_cache=${SWIFT_MODULE_CACHE_PATH:-"$stage/swift-cache"}
 sdk=$(xcrun --sdk macosx --show-sdk-path)
-sources=(macos/App.swift macos/PortStore.swift macos/Views.swift)
+sources=(macos/App.swift macos/PortStore.swift macos/Views.swift macos/StatusContent.swift)
 for arch in arm64 x86_64; do
     export GOARCH=$arch
     if [[ $arch == x86_64 ]]; then GOARCH=amd64; fi

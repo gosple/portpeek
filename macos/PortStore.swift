@@ -28,6 +28,8 @@ struct PortRow: Identifiable, Decodable {
 final class PortStore: ObservableObject {
     @Published private(set) var rows: [PortRow] = []
     @Published var selectedID: String?
+    @Published var search = "" { didSet { selectVisibleRow() } }
+    @Published var group: RowGroup? { didSet { selectVisibleRow() } }
     @Published private(set) var loading = false
     @Published private(set) var errorMessage: String?
 
@@ -37,6 +39,24 @@ final class PortStore: ObservableObject {
 
     init(helperURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/portpeek")) {
         self.helperURL = helperURL
+    }
+
+    var visibleRows: [PortRow] {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return rows.filter { (group == nil || $0.group == group) && $0.matches(term) }
+    }
+
+    private func selectVisibleRow() {
+        let visible = visibleRows
+        if !visible.contains(where: { $0.id == selectedID }) {
+            selectedID = visible.first?.id
+        }
+    }
+
+    func showInWindow(_ row: PortRow) {
+        if let group, group != row.group { self.group = nil }
+        if !row.matches(search.trimmingCharacters(in: .whitespacesAndNewlines)) { search = "" }
+        selectedID = row.id
     }
 
     // Both windows share a single snapshot, including the last good one
@@ -81,13 +101,8 @@ final class PortStore: ObservableObject {
                 self.deadline?.cancel()
                 self.deadline = nil
                 if let snapshot {
-                    let firstLoad = self.rows.isEmpty
                     self.rows = snapshot
-                    if let selected = self.selectedID, !snapshot.contains(where: { $0.id == selected }) {
-                        self.selectedID = nil
-                    } else if firstLoad && self.selectedID == nil {
-                        self.selectedID = snapshot.first?.id
-                    }
+                    self.selectVisibleRow()
                 } else if child.terminationStatus == 0 {
                     self.errorMessage = "无法识别查询程序返回的监听列表。"
                 } else {
