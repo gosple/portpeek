@@ -1,8 +1,15 @@
+import AppKit
 import SwiftUI
 
 // Use the back-deployed property wrapper when building with Command Line
 // Tools, which can ship the SwiftUI SDK without its newer State macro plugin.
 private typealias ViewState<Value> = SwiftUI.State<Value>
+
+private enum RowGroup: String, CaseIterable {
+    case projects = "项目与目录"
+    case applications = "Mac 应用"
+    case processes = "其他进程"
+}
 
 private extension PortRow {
     var processLabel: String { name.isEmpty ? "进程名未知" : name }
@@ -10,6 +17,48 @@ private extension PortRow {
     var endpoint: String {
         let host = address.contains(":") && !address.hasPrefix("[") ? "[\(address)]" : address
         return "\(host):\(port)"
+    }
+    var group: RowGroup {
+        switch projectKind {
+        case "project", "workspace", "script", "directory": return .projects
+        case "application": return .applications
+        default: return .processes
+        }
+    }
+    var symbol: String {
+        switch group {
+        case .projects: return "folder"
+        case .applications: return "macwindow"
+        case .processes: return projectKind == "forwarder" ? "arrow.triangle.branch" : "gearshape"
+        }
+    }
+    var sourceLabel: String {
+        switch projectKind {
+        case "project": return "项目线索"
+        case "workspace": return "共用仓库"
+        case "script": return "启动脚本"
+        case "directory": return "工作目录"
+        case "application": return "Mac 应用"
+        case "executable": return "程序文件"
+        case "forwarder": return "转发进程"
+        default: return "进程"
+        }
+    }
+    var title: String {
+        projectLabel.isEmpty || (group == .processes && projectKind != "executable") ? processLabel : projectLabel
+    }
+    var location: String {
+        guard group != .processes || projectKind == "executable" else { return projectHint }
+        let shortPath = (projectHint as NSString).abbreviatingWithTildeInPath
+        return group == .applications ? shortPath : "\(sourceLabel) · \(shortPath)"
+    }
+    var revealURL: URL? {
+        guard group != .processes || projectKind == "executable",
+              let path = projectPath, path.hasPrefix("/"), path != "/" else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              isDirectory.boolValue == (projectKind != "executable") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: isDirectory.boolValue)
     }
 }
 
@@ -22,7 +71,7 @@ struct WindowContent: View {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return store.rows }
         return store.rows.filter { row in
-            [row.endpoint, row.name, row.pidLabel, row.projectHint].contains {
+            [row.endpoint, row.name, row.pidLabel, row.projectHint, row.projectLabel, row.sourceLabel].contains {
                 $0.localizedCaseInsensitiveContains(term)
             }
         }
@@ -31,7 +80,7 @@ struct WindowContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("TCP 监听").font(.title2.weight(.semibold))
+                Text("监听端口").font(.title2.weight(.semibold))
                 if !store.rows.isEmpty {
                     Text("\(store.rows.count) 条").foregroundStyle(.secondary)
                 }
@@ -41,7 +90,7 @@ struct WindowContent: View {
             .padding(.horizontal, 20).padding(.top, 14)
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索端口、进程或项目目录", text: $search)
+                TextField("搜索端口、项目、应用或进程", text: $search)
                     .textFieldStyle(.plain)
                 if !search.isEmpty {
                     Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -64,30 +113,39 @@ struct WindowContent: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     HStack(spacing: 12) {
-                        Text("端口").frame(width: 64, alignment: .leading)
-                        Text("进程").frame(width: 126, alignment: .leading)
-                        Text("项目目录线索")
-                        Spacer()
+                        Text("端口").frame(width: 70, alignment: .leading)
+                        Text("项目、应用或进程").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("监听进程 / PID").frame(width: 140, alignment: .leading)
                     }
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     .padding(.horizontal, 23).padding(.vertical, 5)
                     Divider()
                     ScrollViewReader { proxy in
                         List(selection: $store.selectedID) {
-                            ForEach(rows) { row in
-                                HStack(spacing: 12) {
-                                    Text(String(row.port))
-                                        .font(.system(.body, design: .monospaced).weight(.semibold))
-                                        .frame(width: 64, alignment: .leading)
-                                    Text(verbatim: row.processLabel)
-                                        .lineLimit(1).frame(width: 126, alignment: .leading)
-                                    Text(verbatim: row.projectHint)
-                                        .lineLimit(1).truncationMode(.middle)
-                                        .help(row.projectHint)
-                                    Spacer(minLength: 0)
+                            ForEach(RowGroup.allCases, id: \.self) { group in
+                                let matches = rows.filter { $0.group == group }
+                                if !matches.isEmpty {
+                                    Section(group.rawValue) {
+                                        ForEach(matches) { row in
+                                            HStack(spacing: 12) {
+                                                Text(String(row.port))
+                                                    .font(.system(.body, design: .monospaced).weight(.semibold))
+                                                    .frame(width: 70, alignment: .leading)
+                                                OriginLabel(row: row)
+                                                VStack(alignment: .leading, spacing: 3) {
+                                                    if row.group != .processes {
+                                                        Text(verbatim: row.processLabel).lineLimit(1)
+                                                    }
+                                                    Text(verbatim: "PID \(row.pidLabel)")
+                                                        .font(.caption).foregroundStyle(.secondary)
+                                                }
+                                                .frame(width: 140, alignment: .leading)
+                                            }
+                                            .padding(.vertical, 3)
+                                            .contentShape(Rectangle()).tag(row.id).id(row.id)
+                                        }
+                                    }
                                 }
-                                .padding(.vertical, 3)
-                                .contentShape(Rectangle()).tag(row.id).id(row.id)
                             }
                         }
                         .listStyle(.inset)
@@ -108,11 +166,29 @@ struct WindowContent: View {
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 12) {
+                        HStack(spacing: 10) {
                             Text(verbatim: selected.endpoint)
                                 .font(.system(.headline, design: .monospaced))
                             Text(verbatim: "\(selected.processLabel) · PID \(selected.pidLabel)")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondary).lineLimit(1)
+                            Spacer()
+                            if let url = selected.revealURL {
+                                Button {
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                } label: {
+                                    Label("在访达中显示", systemImage: "folder")
+                                }
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(url.path, forType: .string)
+                                } label: { Image(systemName: "doc.on.doc") }
+                                .help("复制完整路径").accessibilityLabel("复制完整路径")
+                            }
+                        }
+                        if let path = selected.projectPath, !path.isEmpty,
+                           !selected.evidence.contains(where: { $0.contains(selected.projectHint) }) {
+                            Text(verbatim: selected.projectHint)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         ForEach(selected.evidence.indices, id: \.self) { index in
                             Text(verbatim: selected.evidence[index])
@@ -162,9 +238,17 @@ struct StatusContent: View {
             } else {
                 if let error = store.errorMessage { StaleNotice(message: error) }
                 ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(store.rows) { row in
-                            StatusRow(row: row) { openWindow(row) }
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(RowGroup.allCases, id: \.self) { group in
+                            let matches = store.rows.filter { $0.group == group }
+                            if !matches.isEmpty {
+                                Text(group.rawValue)
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                    .padding(.leading, 8).padding(.top, 7).padding(.bottom, 3)
+                                ForEach(matches) { row in
+                                    StatusRow(row: row) { openWindow(row) }
+                                }
+                            }
                         }
                     }
                     .padding(6)
@@ -184,6 +268,25 @@ struct StatusContent: View {
     }
 }
 
+private struct OriginLabel: View {
+    let row: PortRow
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: row.symbol)
+                .foregroundStyle(row.group == .projects ? Color.accentColor : Color.secondary)
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: row.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: row.location)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help("\(row.sourceLabel) · \(row.title)\n\(row.projectHint)")
+    }
+}
+
 private struct StatusRow: View {
     let row: PortRow
     let action: () -> Void
@@ -192,16 +295,15 @@ private struct StatusRow: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text(String(row.port))
-                    .font(.system(.body, design: .monospaced).weight(.semibold))
-                    .frame(width: 52, alignment: .leading)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: row.processLabel).lineLimit(1)
-                    Text(verbatim: row.projectHint)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(String(row.port))
+                        .font(.system(.body, design: .monospaced).weight(.semibold))
+                    if row.group != .processes {
+                        Text(verbatim: row.processLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                Spacer(minLength: 0)
+                .frame(width: 62, alignment: .leading)
+                OriginLabel(row: row)
                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
@@ -212,7 +314,7 @@ private struct StatusRow: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help("\(row.endpoint) · PID \(row.pidLabel)\n\(row.projectHint)")
-        .accessibilityLabel("\(row.endpoint)，\(row.processLabel)，PID \(row.pidLabel)，\(row.projectHint)")
+        .accessibilityLabel("\(row.endpoint)，\(row.title)，\(row.processLabel)，PID \(row.pidLabel)，\(row.projectHint)")
     }
 }
 

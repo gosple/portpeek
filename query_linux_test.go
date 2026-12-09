@@ -109,6 +109,60 @@ func TestLinuxDirectoryPermission(t *testing.T) {
 	}
 }
 
+func TestLinuxEntryNeedsSameMountNamespaceAndRoot(t *testing.T) {
+	proc := t.TempDir()
+	dir := filepath.Join(proc, "42")
+	for _, name := range []string{"42/ns", "self/ns"} {
+		if err := os.MkdirAll(filepath.Join(proc, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selfNS := filepath.Join(proc, "self/ns/mnt")
+	pidNS := filepath.Join(dir, "ns/mnt")
+	write(selfNS, "")
+	write(pidNS, "")
+	link("/", filepath.Join(dir, "cwd"))
+	link("/", filepath.Join(dir, "root"))
+	exe := filepath.Join(proc, "node")
+	write(exe, "")
+	if err := os.Chmod(exe, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link(exe, filepath.Join(dir, "exe"))
+	script := filepath.Join(proc, "server.js")
+	write(script, "")
+	write(filepath.Join(dir, "cmdline"), "node\x00"+script+"\x00")
+	if row := linuxProcess(dir, 42); row.script != "" || row.exePath != "" {
+		t.Fatalf("used host path across mount namespaces: %+v", row)
+	}
+	if err := os.Remove(pidNS); err != nil {
+		t.Fatal(err)
+	}
+	link(selfNS, pidNS)
+	if row := linuxProcess(dir, 42); row.cwd != "/" || row.script != script || row.exePath != exe {
+		t.Fatalf("missing launch file: %+v", row)
+	}
+	if err := os.Remove(filepath.Join(dir, "root")); err != nil {
+		t.Fatal(err)
+	}
+	link(proc, filepath.Join(dir, "root"))
+	if row := linuxProcess(dir, 42); row.script != "" || row.exePath != "" {
+		t.Fatalf("used host path across chroot: %+v", row)
+	}
+}
+
 func TestLiveLinuxListener(t *testing.T) {
 	for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
 		t.Run(address, func(t *testing.T) {

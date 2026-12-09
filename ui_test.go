@@ -22,7 +22,7 @@ func TestUIWindowAndProjectPaths(t *testing.T) {
 		{port: 3000, address: "127.0.0.1", name: "长名字的进程以及更多内容", pid: 12345, cwd: first},
 		{port: 3001, address: "::1", name: "node", pid: 23456, cwd: second},
 	}
-	m, _ := stepUI(portList{width: 80, height: 12}, snapshotMsg{rows: rows})
+	m, _ := stepUI(portList{width: 80, height: 12}, snapshotMsg{rows: snapshotRows(rows)})
 	view := m.View()
 	if !view.AltScreen {
 		t.Fatal("expected an interactive terminal screen")
@@ -43,10 +43,9 @@ func TestUIWindowAndProjectPaths(t *testing.T) {
 	}
 	m, _ = stepUI(m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m, cmd := stepUI(m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if cmd == nil || !m.detail {
+	if cmd != nil || !m.detail {
 		t.Fatal("detail was not requested")
 	}
-	m, _ = stepUI(m, cmd())
 	// Reflow a full path across lines on a small terminal. Scrolling to the last
 	// line must expose the rest of its evidence instead of discarding it.
 	m, _ = stepUI(m, tea.WindowSizeMsg{Width: 26, Height: 5})
@@ -65,14 +64,14 @@ func TestUIWindowAndProjectPaths(t *testing.T) {
 
 func TestUIRefreshEmptyAndFailed(t *testing.T) {
 	initial := []listener{{port: 123, pid: 1}, {port: 456, pid: 2}}
-	m, _ := stepUI(portList{width: 90, height: 12}, snapshotMsg{rows: initial})
+	m, _ := stepUI(portList{width: 90, height: 12}, snapshotMsg{rows: snapshotRows(initial)})
 	m, _ = stepUI(m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m, _ = stepUI(m, tea.KeyPressMsg{Code: 'r'})
 	m, cmd := stepUI(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd != nil || m.detail {
 		t.Fatal("cannot open a row whose refresh is pending")
 	}
-	m, _ = stepUI(m, snapshotMsg{rows: []listener{{port: 10, pid: 3}, initial[0], initial[1]}})
+	m, _ = stepUI(m, snapshotMsg{rows: snapshotRows([]listener{{port: 10, pid: 3}, initial[0], initial[1]})})
 	if m.cursor != 2 {
 		t.Fatalf("selection did not follow the socket after refresh: %d", m.cursor)
 	}
@@ -97,7 +96,7 @@ func TestUIPageKeys(t *testing.T) {
 	for i := range rows {
 		rows[i] = listener{port: 3000 + i, pid: -1}
 	}
-	m, _ := stepUI(portList{width: 75, height: 8}, snapshotMsg{rows: rows})
+	m, _ := stepUI(portList{width: 75, height: 8}, snapshotMsg{rows: snapshotRows(rows)})
 	m, _ = stepUI(m, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	if m.cursor != 5 || !strings.Contains(m.View().Content, "3005") || strings.Contains(m.View().Content, "3000") {
 		t.Fatal("page down did not move to the next page")

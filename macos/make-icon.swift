@@ -3,8 +3,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// Draw the jack directly at each output size so that the contacts stay legible
-// in Finder's 16-point list as well as in large Dock icons.
+// Render the open P and its probe tip directly at every size, including tray icons.
 let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
 func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> CGColor {
@@ -33,54 +32,26 @@ func icon(_ size: Int, to url: URL) throws {
     let scale = CGFloat(size) / 1024
     context.scaleBy(x: scale, y: scale)
 
-    let tile = roundedRect(CGRect(x: 99, y: 102, width: 826, height: 826), radius: 188)
-    context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 17 * scale,
-                      color: color(0, 0.06, 0.10, 0.32))
-    context.setFillColor(color(0.04, 0.16, 0.20))
-    context.addPath(tile)
-    context.fillPath()
-    context.restoreGState()
-    gradient(context, in: tile, from: CGPoint(x: 220, y: 924), to: CGPoint(x: 714, y: 94),
-             colors: [color(0.13, 0.40, 0.42), color(0.055, 0.23, 0.28), color(0.035, 0.12, 0.19)])
-
-    let rim = roundedRect(CGRect(x: 209, y: 310, width: 606, height: 418), radius: 64)
-    gradient(context, in: rim, from: CGPoint(x: 430, y: 728), to: CGPoint(x: 575, y: 310),
-             colors: [color(0.92, 1, 0.97), color(0.74, 0.90, 0.88), color(0.49, 0.72, 0.72)])
-    // Step down at the center to leave room for the connector's locking tab.
-    let jack = CGMutablePath()
-    jack.move(to: CGPoint(x: 284, y: 659))
-    jack.addLine(to: CGPoint(x: 740, y: 659))
-    jack.addLine(to: CGPoint(x: 740, y: 445))
-    jack.addLine(to: CGPoint(x: 640, y: 445))
-    jack.addLine(to: CGPoint(x: 640, y: 412))
-    jack.addLine(to: CGPoint(x: 592, y: 412))
-    jack.addLine(to: CGPoint(x: 592, y: 375))
-    jack.addLine(to: CGPoint(x: 432, y: 375))
-    jack.addLine(to: CGPoint(x: 432, y: 412))
-    jack.addLine(to: CGPoint(x: 384, y: 412))
-    jack.addLine(to: CGPoint(x: 384, y: 445))
-    jack.addLine(to: CGPoint(x: 284, y: 445))
-    jack.closeSubpath()
-    gradient(context, in: jack, from: CGPoint(x: 512, y: 659), to: CGPoint(x: 512, y: 375),
-             colors: [color(0.015, 0.07, 0.09), color(0.08, 0.22, 0.25)])
-
-    let count = size <= 32 ? 4 : 8
-    let pitch = 404 / CGFloat(count)
-    for index in 0..<count {
-        let pin = CGRect(x: 310 + (CGFloat(index) + 0.25) * pitch, y: 571,
-                         width: pitch * 0.5, height: 88)
-        context.setFillColor(color(0.98, 0.80, 0.42))
-        context.fill(pin)
-    }
-    if size >= 64 {
-        context.setFillColor(color(0.035, 0.32, 0.30))
-        context.addPath(roundedRect(CGRect(x: 278, y: 368, width: 57, height: 15), radius: 7))
-        context.fillPath()
-        context.setFillColor(color(0.11, 0.75, 0.56))
-        context.addPath(roundedRect(CGRect(x: 280, y: 370, width: 53, height: 11), radius: 5))
-        context.fillPath()
-    }
+    let inset: CGFloat = size <= 32 ? 32 : 84
+    let tile = roundedRect(CGRect(x: inset, y: inset, width: 1024 - 2 * inset, height: 1024 - 2 * inset), radius: 196)
+    gradient(context, in: tile, from: CGPoint(x: 240, y: 905), to: CGPoint(x: 780, y: 124),
+             colors: [color(1.0, 0.78, 0.28), color(1.0, 0.52, 0.18)])
+    let probe = CGMutablePath()
+    probe.move(to: CGPoint(x: 346, y: 277))
+    probe.addLine(to: CGPoint(x: 346, y: 736))
+    probe.addLine(to: CGPoint(x: 566, y: 736))
+    probe.addCurve(to: CGPoint(x: 700, y: 613), control1: CGPoint(x: 656, y: 736), control2: CGPoint(x: 700, y: 683))
+    probe.addCurve(to: CGPoint(x: 565, y: 494), control1: CGPoint(x: 700, y: 539), control2: CGPoint(x: 646, y: 494))
+    probe.addLine(to: CGPoint(x: 522, y: 494))
+    let ink = color(0.15, 0.10, 0.075)
+    context.setStrokeColor(ink)
+    context.setLineWidth(size <= 24 ? 91 : 86)
+    context.setLineCap(.round)
+    context.setLineJoin(.round)
+    context.addPath(probe)
+    context.strokePath()
+    context.setFillColor(ink)
+    context.fillEllipse(in: CGRect(x: 486, y: 430, width: 128, height: 128))
 
     guard let image = context.makeImage(),
           let target = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
@@ -97,4 +68,37 @@ for points in [16, 32, 128, 256, 512] {
         let name = "icon_\(points)x\(points)\(suffix).png"
         try icon(points * density, to: directory.appendingPathComponent(name))
     }
+}
+
+// Optional second output keeps the Windows resource in sync with the Dock icon.
+// Vista and later accept PNG entries inside ICO; dimensions of 256 are encoded as 0.
+if CommandLine.arguments.count == 3 {
+    let sizes = [16, 20, 24, 32, 48, 64, 128, 256]
+    var images = [Data]()
+    for size in sizes {
+        let url = directory.appendingPathComponent("tray-\(size).png")
+        try icon(size, to: url)
+        images.append(try Data(contentsOf: url))
+        try FileManager.default.removeItem(at: url)
+    }
+    var ico = Data()
+    func appendLE<T: FixedWidthInteger>(_ value: T) {
+        var little = value.littleEndian
+        withUnsafeBytes(of: &little) { ico.append(contentsOf: $0) }
+    }
+    appendLE(UInt16(0))
+    appendLE(UInt16(1))
+    appendLE(UInt16(sizes.count))
+    var offset = 6 + 16 * sizes.count
+    for (size, image) in zip(sizes, images) {
+        let dimension = UInt8(truncatingIfNeeded: size)
+        ico.append(contentsOf: [dimension, dimension, 0, 0])
+        appendLE(UInt16(1))
+        appendLE(UInt16(32))
+        appendLE(UInt32(image.count))
+        appendLE(UInt32(offset))
+        offset += image.count
+    }
+    for image in images { ico.append(image) }
+    try ico.write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
 }

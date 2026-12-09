@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -161,10 +162,9 @@ func findSocketOwners(proc string, owners map[string][]listener) {
 func linuxProcess(dir string, pid int) listener {
 	comm, _ := os.ReadFile(filepath.Join(dir, "comm"))
 	name := strings.TrimSuffix(string(comm), "\n")
-	if name == "" {
-		if exe, err := os.Readlink(filepath.Join(dir, "exe")); err == nil {
-			name = filepath.Base(exe)
-		}
+	exe, _ := os.Readlink(filepath.Join(dir, "exe"))
+	if name == "" && exe != "" {
+		name = filepath.Base(exe)
 	}
 	cwd, denied := linuxCWD(filepath.Join(dir, "cwd"))
 	row := listener{pid: pid, name: name, cwd: cwd, denied: denied}
@@ -172,7 +172,44 @@ func linuxProcess(dir string, pid int) listener {
 	case "docker-proxy", "rootlessport", "rootlesskit", "gvproxy", "slirp4netns", "vpnkit":
 		row.forwarder = true
 	}
+	row.cwdOnly = !sameLinuxView(dir)
+	if !row.cwdOnly {
+		resolved := verifiedUnixExecutable(exe)
+		if resolved != "" && sameLinuxFile(filepath.Join(dir, "exe"), resolved) {
+			row.exePath = resolved
+		}
+	}
+	if runtime := unixRuntime(row.exePath); !row.forwarder && runtime != "" {
+		file, err := os.Open(filepath.Join(dir, "cmdline"))
+		if err != nil {
+			return row
+		}
+		defer file.Close()
+		const maxArgs = 256 << 10
+		raw, err := io.ReadAll(io.LimitReader(file, maxArgs+1))
+		if err == nil && len(raw) <= maxArgs && len(raw) > 0 && raw[len(raw)-1] == 0 {
+			argv := strings.Split(string(raw[:len(raw)-1]), "\x00")
+			script, denied := verifiedUnixEntry(unixEntryArgument(runtime, argv))
+			row.script, row.denied = script, row.denied || denied
+		}
+	}
 	return row
+}
+
+// An absolute path in argv is only meaningful relative to the process root
+// and its mount namespace. Skip the hint if either differs or is unreadable.
+func sameLinuxView(dir string) bool {
+	return sameLinuxFile(filepath.Join(dir, "ns/mnt"), filepath.Join(filepath.Dir(dir), "self/ns/mnt")) &&
+		sameLinuxFile(filepath.Join(dir, "root"), "/")
+}
+
+func sameLinuxFile(left, right string) bool {
+	a, err := os.Stat(left)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(right)
+	return err == nil && os.SameFile(a, b)
 }
 
 func linuxCWD(link string) (string, bool) {

@@ -14,11 +14,15 @@ enum PortPeekApp {
 }
 
 @MainActor
-final class PortPeekDelegate: NSObject, NSApplicationDelegate {
+final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store = PortStore()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var mainWindow: NSWindow?
+    private var localClickMonitor: Any?
+    private var outsideClickMonitor: Any?
+    private var becameActiveAt = ProcessInfo.processInfo.systemUptime
+    private var raisedByReopen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
@@ -30,8 +34,13 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate {
             button.setAccessibilityLabel("PortPeek")
             button.target = self
             button.action = #selector(togglePopover)
+            button.sendAction(on: .leftMouseDown)
         }
-        popover.behavior = .transient
+        // AppKit's transient dismissal can run before the status item's action
+        // and reopen a popover the user just clicked to close.
+        popover.behavior = .applicationDefined
+        popover.animates = false
+        popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: StatusContent(
             store: store,
             openWindow: { [weak self] row in self?.openWindow(selecting: row) },
@@ -42,32 +51,53 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate {
 
     private static func portIcon() -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-            let socket = NSBezierPath()
-            socket.lineWidth = 1.6
-            socket.lineJoinStyle = .round
-            socket.lineCapStyle = .round
-            socket.move(to: NSPoint(x: 1.5, y: 14.5))
-            for point in [NSPoint(x: 16.5, y: 14.5), NSPoint(x: 16.5, y: 6.5),
-                          NSPoint(x: 12.5, y: 6.5), NSPoint(x: 12.5, y: 3.5),
-                          NSPoint(x: 5.5, y: 3.5), NSPoint(x: 5.5, y: 6.5),
-                          NSPoint(x: 1.5, y: 6.5)] {
-                socket.line(to: point)
-            }
-            socket.close()
-            for x in [6, 9, 12] {
-                socket.move(to: NSPoint(x: CGFloat(x), y: 14.5))
-                socket.line(to: NSPoint(x: CGFloat(x), y: 11))
-            }
-            NSColor.black.setStroke()
-            socket.stroke()
+            NSColor.black.set()
+            let mark = NSBezierPath()
+            mark.lineWidth = 2
+            mark.lineJoinStyle = .round
+            mark.lineCapStyle = .round
+            mark.move(to: NSPoint(x: 3.8, y: 2))
+            mark.line(to: NSPoint(x: 3.8, y: 15.3))
+            mark.line(to: NSPoint(x: 9.8, y: 15.3))
+            mark.curve(to: NSPoint(x: 14.5, y: 12),
+                       controlPoint1: NSPoint(x: 12.3, y: 15.3), controlPoint2: NSPoint(x: 14, y: 14))
+            mark.move(to: NSPoint(x: 14.1, y: 8.7))
+            mark.curve(to: NSPoint(x: 9.8, y: 7),
+                       controlPoint1: NSPoint(x: 13.1, y: 7.5), controlPoint2: NSPoint(x: 11.8, y: 7))
+            mark.line(to: NSPoint(x: 7.5, y: 7))
+            mark.stroke()
+            NSBezierPath(ovalIn: NSRect(x: 5.9, y: 5.4, width: 3.2, height: 3.2)).fill()
             return true
         }
         image.isTemplate = true
         return image
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        becameActiveAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        raisedByReopen = false
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // A Dock click can activate the app before delivering the reopen event.
+        // Compare its mouse-down time to the activation, so that the first click
+        // from another app raises this window and a second click hides it.
+        let clickAge = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
+        let activeAge = ProcessInfo.processInfo.systemUptime - becameActiveAt
+        // Keyboard and accessibility activation can issue two reopen requests
+        // without creating a new mouse-down event.
+        if let window = mainWindow, window.isVisible, !window.isMiniaturized,
+           window.isKeyWindow, sender.isActive, clickAge < activeAge || raisedByReopen {
+            popover.close()
+            window.orderOut(nil)
+            sender.hide(nil)
+            return false
+        }
         openWindow(selecting: nil)
+        raisedByReopen = true
         return false
     }
 
@@ -75,6 +105,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         popover.close()
+        removeDismissMonitors()
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
@@ -89,6 +120,44 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         store.refresh()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+        if !NSApp.isActive {
+            if #available(macOS 14.0, *) { NSApp.activate() }
+            else { NSApp.activate(ignoringOtherApps: true) }
+        }
+        installDismissMonitors()
+    }
+
+    private var pointerIsOnStatusItem: Bool {
+        guard let button = statusItem?.button, let window = button.window else { return false }
+        return window.convertToScreen(button.convert(button.bounds, to: nil)).contains(NSEvent.mouseLocation)
+    }
+
+    private func installDismissMonitors() {
+        removeDismissMonitors()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown)) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 { self.popover.close(); return nil }
+            } else if event.window !== self.popover.contentViewController?.view.window {
+                let button = self.statusItem?.button
+                let onButton = button.map { event.window === $0.window && $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+                if !onButton { self.popover.close() }
+            }
+            return event
+        }
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            guard let self, !self.pointerIsOnStatusItem else { return }
+            self.popover.close()
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) { removeDismissMonitors() }
+
+    private func removeDismissMonitors() {
+        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor); self.localClickMonitor = nil }
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor); self.outsideClickMonitor = nil }
     }
 
     private func openWindow(selecting row: PortRow?) {

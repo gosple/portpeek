@@ -47,3 +47,41 @@ func TestMacSnapshot(t *testing.T) {
 		t.Fatal("list failure must reach the app as an error")
 	}
 }
+
+func TestReadableLocationsAndRootFallback(t *testing.T) {
+	base := t.TempDir()
+	var rows []listener
+	for _, copyName := range []string{"甲", "乙"} {
+		dir := filepath.Join(base, copyName, "shop")
+		script := filepath.Join(dir, "src", "server.js")
+		if err := os.MkdirAll(filepath.Dir(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, listener{port: 3000, cwd: string(os.PathSeparator), script: script})
+	}
+	root := filepath.VolumeName(base) + string(os.PathSeparator)
+	exe := filepath.Join(base, "bin", "service")
+	rows = append(rows, listener{cwd: root}, listener{cwd: root, exePath: exe},
+		listener{cwd: root, exePath: exe, denied: true}, listener{cwd: root, exePath: exe, forwarder: true})
+	snapshot := snapshotRows(rows)
+	for i, copyName := range []string{"甲", "乙"} {
+		row := snapshot[i]
+		wantPath := filepath.Join(base, copyName, "shop")
+		if row.ProjectKind != "project" || row.ProjectPath != wantPath || row.ProjectLabel != filepath.Join(copyName, "shop") ||
+			!strings.Contains(strings.Join(row.Evidence, " "), filepath.Join(wantPath, "src", "server.js")) {
+			t.Errorf("copy %s: %+v", copyName, row)
+		}
+	}
+	if snapshot[2].ProjectPath != "" || snapshot[2].ProjectLabel == root || snapshot[2].ProjectKind != "unknown" {
+		t.Errorf("unhelpful root: %+v", snapshot[2])
+	}
+	if snapshot[3].ProjectKind != "executable" || snapshot[3].ProjectPath != exe || !strings.Contains(strings.Join(snapshot[4].Evidence, " "), "拒绝") {
+		t.Errorf("missing program source or denied hint: %+v", snapshot[3:5])
+	}
+	if snapshot[5].ProjectKind != "forwarder" || snapshot[5].ProjectPath != "" {
+		t.Fatalf("forwarder exposed as project: %+v", snapshot[5])
+	}
+}

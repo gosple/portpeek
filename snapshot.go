@@ -4,16 +4,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 )
 
 type snapshotRow struct {
-	ID          string   `json:"id"`
-	Address     string   `json:"address"`
-	Port        int      `json:"port"`
-	PID         int      `json:"pid"`
-	Name        string   `json:"name"`
-	ProjectHint string   `json:"projectHint"`
-	Evidence    []string `json:"evidence"`
+	ID           string   `json:"id"`
+	Address      string   `json:"address"`
+	Port         int      `json:"port"`
+	PID          int      `json:"pid"`
+	Name         string   `json:"name"`
+	ProjectHint  string   `json:"projectHint"`
+	ProjectKind  string   `json:"projectKind"`
+	ProjectPath  string   `json:"projectPath"`
+	ProjectLabel string   `json:"projectLabel"`
+	Evidence     []string `json:"evidence"`
 }
 
 func writeSnapshot(w io.Writer, rows []listener) error {
@@ -23,23 +27,66 @@ func writeSnapshot(w io.Writer, rows []listener) error {
 func snapshotRows(rows []listener) []snapshotRow {
 	result := make([]snapshotRow, 0, len(rows))
 	seen := make(map[string]int)
-	evidence := make(map[listener][]string)
+	projects := make(map[listener]projectInfo)
+	paths := make(map[string]struct{})
 	for _, row := range rows {
 		// Preserve identical endpoint/owner records while keeping selections
 		// stable across refreshes that add or remove unrelated listeners.
 		key := fmt.Sprintf("%d/%d/%s", row.port, row.pid, row.address)
 		seen[key]++
-		clue := listener{cwd: row.cwd, script: row.script, denied: row.denied, forwarder: row.forwarder}
-		lines, ok := evidence[clue]
+		clue := listener{cwd: row.cwd, script: row.script, appPath: row.appPath, exePath: row.exePath, cwdOnly: row.cwdOnly, denied: row.denied, forwarder: row.forwarder}
+		info, ok := projects[clue]
 		if !ok {
-			lines = projectLines(clue)
-			evidence[clue] = lines
+			info = classifyProject(clue)
+			projects[clue] = info
+			if info.path != "" {
+				paths[info.path] = struct{}{}
+			}
 		}
 		result = append(result, snapshotRow{
 			ID: fmt.Sprintf("%s#%d", key, seen[key]), Address: display(row.address),
 			Port: row.port, PID: row.pid, Name: display(row.name),
-			ProjectHint: projectHint(row), Evidence: lines,
+			ProjectKind: info.kind, ProjectPath: info.path, ProjectHint: info.hint, ProjectLabel: info.hint, Evidence: info.evidence,
 		})
 	}
+	labels := distinctPathLabels(paths)
+	for i, row := range result {
+		if row.ProjectPath != "" {
+			result[i].ProjectLabel = display(labels[row.ProjectPath])
+		}
+	}
 	return result
+}
+
+// Expand duplicate directory names one parent at a time, keeping the shortest
+// suffix that distinguishes each path. Handle paths on different drive roots.
+func distinctPathLabels(paths map[string]struct{}) map[string]string {
+	labels := make(map[string]string, len(paths))
+	parents := make(map[string]string, len(paths))
+	for path := range paths {
+		labels[path], parents[path] = filepath.Base(path), filepath.Dir(path)
+	}
+	for {
+		counts := make(map[string]int, len(paths))
+		for _, label := range labels {
+			counts[label]++
+		}
+		changed := false
+		for path, label := range labels {
+			if counts[label] == 1 || label == path {
+				continue
+			}
+			parent := parents[path]
+			if next := filepath.Dir(parent); next != parent {
+				labels[path] = filepath.Join(filepath.Base(parent), label)
+				parents[path] = next
+			} else {
+				labels[path] = path
+			}
+			changed = true
+		}
+		if !changed {
+			return labels
+		}
+	}
 }

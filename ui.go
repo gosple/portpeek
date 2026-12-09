@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -19,24 +18,15 @@ var (
 )
 
 type snapshotMsg struct {
-	rows []listener
+	rows []snapshotRow
 	err  error
-}
-
-type evidenceMsg struct {
-	generation int
-	row        listener
-	lines      []string
 }
 
 type portList struct {
 	load                 func() ([]listener, error)
-	rows                 []listener
-	shortHints           map[string]string
-	evidence             map[listener][]string
+	rows                 []snapshotRow
 	width, height        int
 	cursor, detailOffset int
-	generation           int
 	busy, detail         bool
 	err                  error
 }
@@ -50,40 +40,8 @@ func runTUI(input io.Reader, output io.Writer, load func() ([]listener, error)) 
 func (m portList) Init() tea.Cmd {
 	return func() tea.Msg {
 		rows, err := m.load()
-		return snapshotMsg{rows, err}
+		return snapshotMsg{snapshotRows(rows), err}
 	}
-}
-
-// For copies with the same basename, shorten the shared leading directory
-// first. This keeps the different parent visible even when the path is long.
-func shortProjectHints(rows []listener) map[string]string {
-	prefixes := make(map[string]string)
-	hints := make(map[string]string)
-	for _, row := range rows {
-		hint := projectHint(row)
-		if _, seen := hints[hint]; seen {
-			continue
-		}
-		hints[hint] = hint
-		base := filepath.Base(hint)
-		prefix, seen := prefixes[base]
-		if !seen {
-			prefixes[base] = hint
-			continue
-		}
-		i := 0
-		for i < len(prefix) && i < len(hint) && prefix[i] == hint[i] {
-			i++
-		}
-		prefixes[base] = hint[:strings.LastIndexAny(hint[:i], "/\\")+1]
-	}
-	for hint := range hints {
-		prefix := prefixes[filepath.Base(hint)]
-		if prefix != "" && prefix != hint {
-			hints[hint] = "…" + hint[len(prefix)-1:]
-		}
-	}
-	return hints
 }
 
 func (m portList) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -99,7 +57,7 @@ func (m portList) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.rows) > 0 {
 			old := m.rows[m.cursor]
 			for i, row := range msg.rows {
-				if row.port == old.port && row.address == old.address && row.pid == old.pid {
+				if row.ID == old.ID {
 					selected = i
 					break
 				}
@@ -107,13 +65,6 @@ func (m portList) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.rows, m.cursor = msg.rows, selected
 		m.detail, m.detailOffset = false, 0
-		m.shortHints = shortProjectHints(msg.rows)
-		m.generation++
-		m.evidence = make(map[listener][]string)
-	case evidenceMsg:
-		if msg.generation == m.generation {
-			m.evidence[msg.row] = msg.lines
-		}
 	case tea.KeyPressMsg:
 		key := msg.String()
 		switch key {
@@ -132,11 +83,6 @@ func (m portList) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			if !m.detail && !m.busy && len(m.rows) > 0 {
 				m.detail, m.detailOffset = true, 0
-				row := m.rows[m.cursor]
-				if _, ok := m.evidence[row]; !ok {
-					m.evidence[row] = nil
-					return m, func() tea.Msg { return evidenceMsg{m.generation, row, projectLines(row)} }
-				}
 			}
 		default:
 			if m.detail {
@@ -178,14 +124,14 @@ func (m portList) pageSize() int {
 	return max(1, n)
 }
 
-func processLabel(row listener, width int) string {
-	name := display(row.name)
+func processLabel(row snapshotRow, width int) string {
+	name := row.Name
 	if name == "" {
 		name = "未知"
 	}
 	pid := "未知"
-	if row.pid >= 0 {
-		pid = strconv.Itoa(row.pid)
+	if row.PID >= 0 {
+		pid = strconv.Itoa(row.PID)
 	}
 	if width > 0 {
 		name = ansi.Truncate(name, max(1, width-3-ansi.StringWidth(pid)), "…")
@@ -195,13 +141,9 @@ func processLabel(row listener, width int) string {
 
 func (m portList) detailLines() []string {
 	row := m.rows[m.cursor]
-	addr := net.JoinHostPort(display(row.address), strconv.Itoa(row.port))
+	addr := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
 	lines := []string{"监听地址   " + addr, "进程 / PID   " + processLabel(row, 0), ""}
-	if evidence := m.evidence[row]; evidence != nil {
-		lines = append(lines, evidence...)
-	} else {
-		lines = append(lines, "正在读取项目依据…")
-	}
+	lines = append(lines, row.Evidence...)
 	return strings.Split(ansi.Hardwrap(strings.Join(lines, "\n"), m.width, true), "\n")
 }
 
@@ -210,7 +152,7 @@ func paddedCell(text string, width int) string {
 	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
 }
 
-func (m portList) tableLine(port, address, process, hint, short string) string {
+func (m portList) tableLine(port, address, process, hint string) string {
 	// The address and process remain available in the detail view on small screens.
 	line := paddedCell(port, 5) + "  "
 	if m.width >= 70 {
@@ -221,7 +163,6 @@ func (m portList) tableLine(port, address, process, hint, short string) string {
 	}
 	room := max(1, m.width-2-ansi.StringWidth(line))
 	if ansi.StringWidth(hint) > room {
-		hint = short
 		if w := ansi.StringWidth(hint); w > room && room >= 5 {
 			left := (room - 1) / 2
 			hint = ansi.Cut(hint, 0, left) + "…" + ansi.Cut(hint, w-(room-1-left), w)
@@ -252,14 +193,24 @@ func (m portList) View() tea.View {
 		if m.err != nil {
 			body = append(body, "刷新失败，保留上次结果。"+display(m.err.Error()))
 		}
-		head := m.tableLine("端口", "监听地址", "进程 / PID", "项目线索", "项目")
+		head := m.tableLine("端口", "监听地址", "进程 / PID", "项目 / 来源")
 		body = append(body, uiDim.Render("  "+head))
 		page := m.pageSize()
 		first := m.cursor / page * page
 		for i := first; i < min(len(m.rows), first+page); i++ {
 			row := m.rows[i]
-			hint := projectHint(row)
-			line := m.tableLine(strconv.Itoa(row.port), display(row.address), processLabel(row, min(25, m.width/4)), hint, m.shortHints[hint])
+			hint := row.ProjectLabel
+			switch row.ProjectKind {
+			case "application":
+				hint = "应用 · " + hint
+			case "executable":
+				hint = "程序 · " + hint
+			case "workspace":
+				hint = "仓库 · " + hint
+			case "directory":
+				hint = "工作目录 · " + hint
+			}
+			line := m.tableLine(strconv.Itoa(row.Port), row.Address, processLabel(row, min(25, m.width/4)), hint)
 			if i == m.cursor {
 				line = uiAccent.Render("› " + line)
 			} else {

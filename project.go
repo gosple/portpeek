@@ -36,8 +36,7 @@ func declaresWorkspaces(path string) bool {
 	return false
 }
 
-// Inspect just the reported directory. Walking up could attribute a child
-// service to a different project or to the workspace that contains it.
+// Inspect markers in this directory only; the caller controls traversal.
 func projectMarker(dir string) (evidence string, workspace bool) {
 	for _, name := range []string{"pnpm-workspace.yaml", "lerna.json", "nx.json", "go.work", "rush.json"} {
 		if regularFile(filepath.Join(dir, name)) {
@@ -63,48 +62,73 @@ func projectMarker(dir string) (evidence string, workspace bool) {
 	return "", false
 }
 
-func projectHint(row listener) string {
-	switch {
-	case row.forwarder:
-		return "端口转发，后端未知"
-	case row.script != "":
-		return display(filepath.Dir(row.script))
-	case row.cwd != "":
-		return display(row.cwd)
-	case row.denied:
-		return "目录访问被拒"
-	default:
-		return "未取得目录"
-	}
+// A filesystem location usable in Finder or Explorer is kept apart from descriptive
+// messages, so an unknown owner can never turn into a clickable location.
+type projectInfo struct {
+	kind, path, hint string
+	evidence         []string
 }
 
-func projectLines(row listener) []string {
-	var dir, evidence string
-	switch {
-	case row.forwarder:
-		return []string{"该进程可能负责端口转发，仅凭它无法确定后端项目。"}
-	case row.script != "":
-		dir = filepath.Dir(row.script)
-		evidence = "已核实的启动脚本  " + display(row.script)
-	case row.cwd != "":
-		dir = row.cwd
-		evidence = "进程工作目录"
-	case row.denied:
-		return []string{"系统拒绝访问，无法核实该进程的项目目录。"}
-	default:
-		return []string{"未取得可核实的项目目录，项目未知。"}
+func classifyProject(row listener) projectInfo {
+	if row.forwarder {
+		return projectInfo{kind: "forwarder", hint: "端口转发，后端未知", evidence: []string{"该进程可能负责端口转发，仅凭它无法确定后端项目。"}}
 	}
-	path := display(dir)
-	marker, workspace := projectMarker(dir)
-	if marker != "" {
-		why := "依据  " + evidence + "，" + marker + "。"
-		if workspace {
-			return []string{"可能的仓库目录  " + path + "（具体子项目未知）", why}
-		}
-		return []string{"可能的项目目录  " + path, why, "如果多个应用共用这个目录，具体子项目未知。"}
-	}
+	dir := row.cwd
+	source := "进程工作目录  " + display(dir)
 	if row.script != "" {
-		return []string{"启动脚本所在目录  " + path, "依据  " + evidence, "项目根目录和具体子项目未知。"}
+		dir = filepath.Dir(row.script)
+		source = "已核实的启动文件  " + display(row.script)
 	}
-	return []string{evidence + "  " + path, "仅凭工作目录无法确定项目或具体子项目。"}
+	home, _ := os.UserHomeDir()
+	root := dir != "" && filepath.Dir(dir) == dir
+	if dir != "" && !root && dir != home && !row.cwdOnly {
+		// Respect home and volume roots. The nearest marker wins, including a
+		// shared workspace marker which cannot identify a specific child app.
+		for candidate, n := dir, 0; n < 8 && candidate != home && filepath.Dir(candidate) != candidate; n++ {
+			marker, workspace := projectMarker(candidate)
+			if marker != "" {
+				kind, heading := "project", "可能的项目目录  "
+				if workspace {
+					kind, heading = "workspace", "可能的仓库目录（具体子项目未知）  "
+				}
+				path := display(candidate)
+				lines := []string{heading + path, source, "依据  " + path + "：" + marker + "。"}
+				if !workspace {
+					lines = append(lines, "如果多个应用共用这个目录，具体子项目未知。")
+				}
+				return projectInfo{kind, candidate, path, lines}
+			}
+			candidate = filepath.Dir(candidate)
+		}
+	}
+	switch {
+	case row.script != "":
+		path := display(dir)
+		return projectInfo{"script", dir, path, []string{source, "启动文件所在目录  " + path, "项目根目录和具体子项目未知。"}}
+	case row.appPath != "":
+		path := display(row.appPath)
+		return projectInfo{"application", row.appPath, path, []string{"Mac 应用  " + path, "依据  系统报告的进程程序位于这个应用包内。源码项目未知。"}}
+	case row.exePath != "" && (dir == "" || root || dir == home):
+		path := display(row.exePath)
+		lines := []string{"程序文件  " + path, "依据  系统报告的可执行文件路径。项目目录未知。"}
+		if dir != "" {
+			lines = append(lines, source)
+		}
+		if row.denied {
+			lines = append(lines, "系统拒绝访问部分进程信息。")
+		}
+		return projectInfo{"executable", row.exePath, path, lines}
+	case row.denied && (dir == "" || root || dir == home):
+		return projectInfo{kind: "denied", hint: "目录访问被拒", evidence: []string{"系统拒绝访问，无法核实该进程的项目目录。"}}
+	case root, dir != "" && dir == home:
+		where := "用户主目录"
+		if root {
+			where = "磁盘根目录"
+		}
+		return projectInfo{kind: "unknown", hint: "仅有" + where, evidence: []string{source, "只取得了" + where + "，项目未知。"}}
+	}
+	if dir != "" {
+		return projectInfo{"directory", dir, display(dir), []string{source, "仅凭工作目录无法确定项目或具体子项目。"}}
+	}
+	return projectInfo{kind: "unknown", hint: "未取得目录", evidence: []string{"未取得可核实的项目目录，项目未知。"}}
 }

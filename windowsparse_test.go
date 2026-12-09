@@ -43,7 +43,7 @@ func TestWindowsSnapshotPreservesSocketsAndOwnership(t *testing.T) {
 				t.Fatalf("unexpected metadata %q %q", name, line)
 			}
 			return `D:\p\server.js`, false
-		})
+		}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,19 +60,43 @@ func TestWindowsSnapshotPreservesSocketsAndOwnership(t *testing.T) {
 }
 
 func TestWindowsEmptyAndFailedQueriesAreDistinct(t *testing.T) {
-	if rows, err := parseWindowsQuery([]byte("[]\r\n"), 3000, nil); err != nil || len(rows) != 0 {
+	if rows, err := parseWindowsQuery([]byte("[]\r\n"), 3000, nil, nil); err != nil || len(rows) != 0 {
 		t.Fatalf("empty snapshot = %+v, %v", rows, err)
 	}
 	for _, output := range []string{"", "null", "[]truncated", `[{"address":"::1"}]`,
 		`[{"address":"::1","pid":10}]`, `[{"address":"::1","pid":10,"port":99}]`,
 		`{"listError":"InvalidClass"}`, `{"listError":"unexpected private details"}`} {
-		_, err := parseWindowsQuery([]byte(output), 3000, nil)
+		_, err := parseWindowsQuery([]byte(output), 3000, nil, nil)
 		if err == nil || strings.Contains(err.Error(), "private") {
 			t.Errorf("invalid snapshot %q: error = %v", output, err)
 		}
 	}
-	rows, err := parseWindowsQuery([]byte(`[{"address":"::1","port":3000,"pid":10}]`), 3000, nil)
+	rows, err := parseWindowsQuery([]byte(`[{"address":"::1","port":3000,"pid":10}]`), 3000, nil, nil)
 	if err != nil || len(rows) != 1 || rows[0].port != 3000 || rows[0].pid != 10 {
 		t.Fatalf("specific-port query = %+v, %v", rows, err)
+	}
+}
+
+func TestWindowsProgramFileIsSeparateFromProject(t *testing.T) {
+	const program = `C:\Program Files\nodejs\node.exe`
+	input := []byte("[{\"address\":\"::1\",\"port\":3000,\"pid\":11},{\"address\":\"127.0.0.1\",\"port\":3000,\"pid\":11}]\n" +
+		`{"pid":11,"name":"node.exe","line":"node.exe server.js","exe":"C:\\Program Files\\nodejs\\node.exe"}`)
+	count := 0
+	rows, err := parseWindowsQuery(input, 0, func(string, string) (string, bool) { return "", false },
+		func(path string) (string, bool) {
+			count++
+			if path != program {
+				t.Fatalf("unexpected executable %q", path)
+			}
+			return path, false
+		})
+	if err != nil || len(rows) != 2 || count != 1 {
+		t.Fatalf("collector: %v %v calls=%d", rows, err, count)
+	}
+	for _, row := range rows {
+		info := classifyProject(row)
+		if info.kind != "executable" || info.path != program || row.script != "" {
+			t.Fatalf("unexpected source: %+v", info)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -57,11 +58,43 @@ func TestNativeDarwinCwd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cwd, denied := darwinCwd(os.Getpid(), time.Now().Add(time.Second))
-	if cwd != expected || denied {
-		t.Fatalf("cwd=%q denied=%v want=%q", cwd, denied, expected)
+	row := listener{pid: os.Getpid()}
+	readDarwinEvidence(&row, time.Now().Add(time.Second))
+	if row.cwd != expected || row.denied || row.exePath == "" || !regularFile(row.exePath) {
+		t.Fatalf("cwd=%q denied=%v want=%q", row.cwd, row.denied, expected)
 	}
-	if cwd, _ := darwinCwd(os.Getpid(), time.Unix(0, 0)); cwd != "" {
+	readDarwinEvidence(&row, time.Unix(0, 0))
+	if row.cwd != "" || row.script != "" || row.appPath != "" || row.exePath != "" {
 		t.Fatal("attributed a listener to a process born after the snapshot")
+	}
+}
+
+func TestDarwinApplicationChecksContainingBundle(t *testing.T) {
+	temp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(temp, "Service.app")
+	helper := filepath.Join(app, "Contents/Frameworks/Service Helper.app")
+	exe := filepath.Join(helper, "Contents/MacOS/Service Helper")
+	if err := os.MkdirAll(filepath.Dir(exe), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if path := darwinApplication(exe); path != "" {
+		t.Fatalf("unchecked bundle: %q", path)
+	}
+	for _, bundle := range []string{app, helper} {
+		if err := os.WriteFile(filepath.Join(bundle, "Contents/Info.plist"), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if path := darwinApplication(exe); path != app {
+		t.Fatalf("bundle=%q want=%q", path, app)
+	}
+	if path := darwinApplication(exe + "-gone"); path != "" {
+		t.Fatalf("missing executable: %q", path)
 	}
 }

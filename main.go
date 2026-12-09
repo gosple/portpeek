@@ -26,6 +26,9 @@ type listener struct {
 	name      string
 	cwd       string
 	script    string
+	appPath   string
+	exePath   string
+	cwdOnly   bool // The directory itself was verified, but its surrounding mount view differs.
 	denied    bool
 	forwarder bool
 }
@@ -128,7 +131,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer, lookup func(int) ([
 		}
 		addr := net.JoinHostPort(display(row.address), strconv.Itoa(row.port))
 		fmt.Fprintf(out, "%s   TCP 正在监听   %s（PID %s）\n", addr, name, pid)
-		for _, line := range projectLines(row) {
+		for _, line := range classifyProject(row).evidence {
 			fmt.Fprintln(out, "  "+line)
 		}
 	}

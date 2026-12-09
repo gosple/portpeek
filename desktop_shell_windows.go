@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -33,11 +32,13 @@ const (
 )
 
 var (
-	desktopUser32  = windows.NewLazySystemDLL("user32.dll")
-	desktopAppend  = desktopUser32.NewProc("AppendMenuW")
-	desktopEndMenu = desktopUser32.NewProc("EndMenu")
-	desktopAllowFG = desktopUser32.NewProc("AllowSetForegroundWindow")
-	desktopCopy    = windows.NewLazySystemDLL("kernel32.dll").NewProc("RtlMoveMemory")
+	desktopUser32   = windows.NewLazySystemDLL("user32.dll")
+	desktopAppend   = desktopUser32.NewProc("AppendMenuW")
+	desktopEndMenu  = desktopUser32.NewProc("EndMenu")
+	desktopAllowFG  = desktopUser32.NewProc("AllowSetForegroundWindow")
+	desktopIconRect = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconGetRect")
+	desktopMonitor  = desktopUser32.NewProc("MonitorFromRect")
+	desktopCopy     = windows.NewLazySystemDLL("kernel32.dll").NewProc("RtlMoveMemory")
 )
 
 func desktopText(s string) *uint16 {
@@ -236,8 +237,8 @@ func (s *desktopShell) snapshotReady() {
 		if s.previewOpen {
 			// TrackPopupMenu runs a nested message loop. Reopen the menu at the
 			// same point with fresh rows instead of making the user click twice.
-			s.redrawMenu = true
-			desktopEndMenu.Call()
+			ended, _, _ := desktopEndMenu.Call()
+			s.redrawMenu = ended != 0
 		}
 	default:
 	}
@@ -294,10 +295,19 @@ func (s *desktopShell) windowProc(hwnd win.HWND, message uint32, wParam, lParam 
 		}
 		switch {
 		case event == win.NIN_SELECT || event == win.NIN_KEYSELECT || !s.trayV4 && event == win.WM_LBUTTONUP:
-			s.trayMenu(point, true)
+			if s.tracking {
+				s.dismissMenu()
+			} else {
+				s.trayMenu(point, true)
+			}
 		case event == win.WM_CONTEXTMENU || !s.trayV4 && event == win.WM_RBUTTONUP:
 			s.trayMenu(point, false)
 		}
+	case win.WM_CANCELMODE:
+		if s.tracking {
+			s.dismissMenu()
+		}
+		return win.DefWindowProc(hwnd, message, wParam, lParam)
 	case win.WM_TIMER:
 		if wParam == trayRetry && !s.trayAdded && !s.closing {
 			s.addTray()
@@ -331,6 +341,27 @@ func appendDesktopItem(menu win.HMENU, id uintptr, label string, flags uintptr) 
 	desktopAppend.Call(uintptr(menu), flags, id, uintptr(unsafe.Pointer(p)))
 }
 
+func (s *desktopShell) dismissMenu() {
+	// A query may finish in TrackPopupMenu's nested message loop after the
+	// user dismisses it. The pending result can still update the main window.
+	s.previewOpen, s.redrawMenu = false, false
+	desktopEndMenu.Call()
+}
+
+func trayPriority(row snapshotRow) int {
+	switch row.ProjectKind {
+	case "project", "workspace", "script":
+		return 0
+	case "directory", "application":
+		return 1
+	case "":
+		if desktopProjectPath(row) != "" {
+			return 1
+		}
+	}
+	return 2
+}
+
 func trayPreview(rows []snapshotRow) []snapshotRow {
 	if len(rows) <= maxTrayRows {
 		return rows
@@ -338,9 +369,9 @@ func trayPreview(rows []snapshotRow) []snapshotRow {
 	// Keep the snapshot's port order within each group. Entries with a known
 	// project path stay visible even when system ports fill the first screen.
 	preview := make([]snapshotRow, 0, maxTrayRows)
-	for _, knownPath := range []bool{true, false} {
+	for rank := 0; rank < 3; rank++ {
 		for _, row := range rows {
-			if filepath.IsAbs(row.ProjectHint) == knownPath {
+			if trayPriority(row) == rank {
 				preview = append(preview, row)
 				if len(preview) == maxTrayRows {
 					return preview
@@ -349,6 +380,14 @@ func trayPreview(rows []snapshotRow) []snapshotRow {
 		}
 	}
 	return preview
+}
+
+func trayProject(row snapshotRow) string {
+	label := desktopProjectLabel(row)
+	if trayPriority(row) == 2 {
+		return viewOwner(row) + " · " + label
+	}
+	return label
 }
 
 func trayHint(hint string) string {
@@ -360,12 +399,49 @@ func trayHint(hint string) string {
 	return string(runes[:14]) + "…" + string(runes[len(runes)-50:])
 }
 
+// A menu anchored at the bottom right can be shifted on top of the icon by
+// Windows. Open toward the middle of this monitor and exclude the icon cell.
+func (s *desktopShell) menuAnchor(point win.POINT) (win.POINT, uint32, win.TPMPARAMS) {
+	pad := max(24, 24*int32(win.GetDpiForWindow(s.hwnd))/96)
+	cell := win.RECT{Left: point.X - pad, Top: point.Y - pad, Right: point.X + pad, Bottom: point.Y + pad}
+	id := struct {
+		size uint32
+		hwnd win.HWND
+		id   uint32
+		guid windows.GUID
+	}{hwnd: s.hwnd, id: 1}
+	id.size = uint32(unsafe.Sizeof(id))
+	if desktopIconRect.Find() == nil {
+		var rect win.RECT
+		hr, _, _ := desktopIconRect.Call(uintptr(unsafe.Pointer(&id)), uintptr(unsafe.Pointer(&rect)))
+		if hr == 0 && rect.Right > rect.Left && rect.Bottom > rect.Top {
+			cell = rect
+		}
+	}
+	params := win.TPMPARAMS{RcExclude: cell}
+	params.CbSize = uint32(unsafe.Sizeof(params))
+	monitor, _, _ := desktopMonitor.Call(uintptr(unsafe.Pointer(&cell)), win.MONITOR_DEFAULTTONEAREST)
+	mi := win.MONITORINFO{}
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	win.GetMonitorInfo(win.HMONITOR(monitor), &mi)
+	flags := uint32(win.TPM_LEFTALIGN | win.TPM_TOPALIGN)
+	point = win.POINT{X: cell.Left, Y: cell.Bottom}
+	if cell.Left+cell.Right > mi.RcMonitor.Left+mi.RcMonitor.Right {
+		point.X, flags = cell.Right, flags|win.TPM_RIGHTALIGN
+	}
+	if cell.Top+cell.Bottom > mi.RcMonitor.Top+mi.RcMonitor.Bottom {
+		point.Y, flags = cell.Top, flags|win.TPM_BOTTOMALIGN
+	}
+	return point, flags, params
+}
+
 func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
 	if s.tracking || s.closing {
 		return
 	}
 	s.tracking, s.previewOpen = true, preview
 	defer func() { s.tracking, s.previewOpen = false, false }()
+	point, align, params := s.menuAnchor(point)
 	if preview {
 		s.refresh()
 	}
@@ -397,7 +473,7 @@ func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
 			appendDesktopItem(menu, 0, status, win.MF_GRAYED)
 			for i, row := range rows {
 				endpoint := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
-				appendDesktopItem(menu, menuFirstRow+uintptr(i), endpoint+"    "+trayHint(row.ProjectHint), 0)
+				appendDesktopItem(menu, menuFirstRow+uintptr(i), endpoint+"    "+trayHint(trayProject(row)), 0)
 			}
 			appendDesktopItem(menu, 0, "", win.MF_SEPARATOR)
 		}
@@ -407,8 +483,8 @@ func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
 		}
 		appendDesktopItem(menu, menuExit, "退出 PortPeek", 0)
 		win.SetForegroundWindow(s.hwnd)
-		cmd := int(win.TrackPopupMenuEx(menu, win.TPM_RETURNCMD|win.TPM_NONOTIFY|win.TPM_RIGHTBUTTON,
-			point.X, point.Y, s.hwnd, nil))
+		cmd := int(win.TrackPopupMenuEx(menu, align|win.TPM_RETURNCMD|win.TPM_NONOTIFY|win.TPM_RIGHTBUTTON,
+			point.X, point.Y, s.hwnd, &params))
 		win.DestroyMenu(menu)
 		win.PostMessage(s.hwnd, win.WM_NULL, 0, 0)
 		if s.closing {

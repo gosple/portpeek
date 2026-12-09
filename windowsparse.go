@@ -73,7 +73,7 @@ func isDriveLetter(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
-func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string) (string, bool)) ([]listener, error) {
+func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string) (string, bool), verifyExe func(string) (string, bool)) ([]listener, error) {
 	header, details, _ := bytes.Cut(output, []byte{'\n'})
 	header = bytes.TrimSpace(header)
 	var sockets []struct {
@@ -99,6 +99,8 @@ func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string
 	type owner struct {
 		PID     *int
 		Name    string
+		Exe     string
+		exePath string
 		Line    string
 		Started int64
 		Denied  bool
@@ -132,7 +134,13 @@ func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string
 				p.script, p.Denied = verify(p.Name, p.Line)
 				p.Line = "" // Several sockets can belong to the same process.
 			}
-			row.script, row.denied = p.script, p.Denied
+			if p.Exe != "" && p.script == "" && !row.forwarder {
+				var denied bool
+				p.exePath, denied = verifyExe(p.Exe)
+				p.Denied = p.Denied || denied
+				p.Exe = ""
+			}
+			row.script, row.denied, row.exePath = p.script, p.Denied, p.exePath
 		}
 		rows = append(rows, row)
 	}

@@ -42,12 +42,14 @@ func query(port int) ([]listener, error) {
 		return nil, err
 	}
 	// lsof groups all descriptors of each process into one record set.
-	for i := range rows {
-		if i > 0 && rows[i-1].pid == rows[i].pid {
-			rows[i].cwd, rows[i].denied = rows[i-1].cwd, rows[i-1].denied
-			continue
+	for i := 0; i < len(rows); {
+		proc := rows[i]
+		readDarwinEvidence(&proc, started)
+		for i < len(rows) && rows[i].pid == proc.pid {
+			proc.port, proc.address = rows[i].port, rows[i].address
+			rows[i] = proc
+			i++
 		}
-		rows[i].cwd, rows[i].denied = darwinCwd(rows[i].pid, started)
 	}
 	return rows, nil
 }
@@ -143,16 +145,59 @@ func parseLsofListeners(output string, port int) ([]listener, error) {
 	return rows, nil
 }
 
-func darwinCwd(pid int, listedAfter time.Time) (string, bool) {
-	p := &process.Process{Pid: int32(pid)}
+func readDarwinEvidence(row *listener, listedAfter time.Time) {
+	p := &process.Process{Pid: int32(row.pid)}
 	cwd, err := p.Cwd()
-	if err != nil {
-		return "", errors.Is(err, process.ErrorNotPermitted) || errors.Is(err, os.ErrPermission)
+	row.denied = errors.Is(err, process.ErrorNotPermitted) || errors.Is(err, os.ErrPermission)
+	if err == nil && filepath.IsAbs(cwd) {
+		row.cwd = cwd
+	}
+	exe, _ := p.Exe()
+	row.exePath = verifiedUnixExecutable(exe)
+	if !row.forwarder && row.exePath != "" {
+		if runtime := unixRuntime(row.exePath); runtime != "" {
+			if argv, err := p.CmdlineSlice(); err == nil {
+				script, denied := verifiedUnixEntry(unixEntryArgument(runtime, argv))
+				row.script = script
+				row.denied = row.denied || denied
+			}
+		}
+		if row.script == "" && (row.cwd == "" || row.cwd == "/") {
+			row.appPath = darwinApplication(row.exePath)
+		}
+	}
+	if row.cwd == "" && row.script == "" && row.appPath == "" && row.exePath == "" {
+		return
 	}
 	// A recycled PID could otherwise attribute a listener to a different project.
 	created, err := p.CreateTime()
-	if err != nil || created >= listedAfter.UnixMilli() || !filepath.IsAbs(cwd) {
-		return "", false
+	if err != nil || created >= listedAfter.UnixMilli() {
+		row.cwd, row.script, row.appPath, row.exePath, row.denied = "", "", "", "", false
 	}
-	return cwd, false
+}
+
+func darwinApplication(executable string) string {
+	if !filepath.IsAbs(executable) || !strings.Contains(strings.ToLower(executable), ".app/") {
+		return ""
+	}
+	realExe, err := filepath.EvalSymlinks(executable)
+	if err != nil || !regularFile(realExe) {
+		return ""
+	}
+	// Helpers can have their own nested .app. Show the containing application.
+	var app string
+	for dir := filepath.Dir(realExe); dir != "/"; dir = filepath.Dir(dir) {
+		if filepath.Base(dir) != "Contents" {
+			continue
+		}
+		bundle := filepath.Dir(dir)
+		if strings.EqualFold(filepath.Ext(bundle), ".app") && regularFile(filepath.Join(dir, "Info.plist")) {
+			app = bundle
+		}
+	}
+	// CPython itself can live in a Python.app framework bundle.
+	if unixRuntime(strings.TrimSuffix(filepath.Base(app), filepath.Ext(app))) != "" {
+		return ""
+	}
+	return app
 }

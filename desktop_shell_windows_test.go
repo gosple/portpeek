@@ -22,10 +22,11 @@ func TestTrayPreview(t *testing.T) {
 	for i := range rows {
 		rows[i] = snapshotRow{ID: strconv.Itoa(i), ProjectHint: "未取得目录"}
 	}
-	rows[2].ProjectHint = `C:\work\甲\shop`
-	rows[11].ProjectHint = `\\server\work\乙\shop`
+	rows[1].ProjectKind = "application"
+	rows[2].ProjectKind = "script"
+	rows[11].ProjectKind = "workspace"
 	got := trayPreview(rows)
-	want := []string{"2", "11", "0", "1", "3", "4", "5", "6", "7", "8"}
+	want := []string{"2", "11", "1", "0", "3", "4", "5", "6", "7", "8"}
 	if len(got) != len(want) {
 		t.Fatalf("preview length = %d", len(got))
 	}
@@ -46,6 +47,10 @@ func TestTrayPreview(t *testing.T) {
 	if hint := trayHint(long); !strings.HasPrefix(hint, `C:\`) || !strings.HasSuffix(hint, `甲\shop`) || len([]rune(hint)) > 72 {
 		t.Errorf("long project hint = %q", hint)
 	}
+	unknown := snapshotRow{Name: "svc.exe", PID: 4, ProjectKind: "denied", ProjectLabel: "目录访问被拒"}
+	if text := trayProject(unknown); !strings.Contains(text, "svc.exe / 4") || !strings.Contains(text, "访问被拒") {
+		t.Errorf("unknown project should identify its process and reason: %q", text)
+	}
 }
 
 // Only the test executable can start this isolated real window with known
@@ -65,8 +70,8 @@ func TestDesktopFixtureProcess(t *testing.T) {
 
 func desktopFixtureRows(context.Context) ([]snapshotRow, error) {
 	return []snapshotRow{
-		{ID: "a", Address: "127.0.0.1", Port: 3000, PID: 500, Name: "node.exe", ProjectHint: `C:\work\甲\shop`, Evidence: []string{`启动脚本 C:\work\甲\shop\server.js`}},
-		{ID: "b", Address: "::1", Port: 3001, PID: 501, Name: "node.exe", ProjectHint: `D:\work\乙\shop`, Evidence: []string{`启动脚本 D:\work\乙\shop\server.js`}},
+		{ID: "a", Address: "127.0.0.1", Port: 3000, PID: 500, Name: "node.exe", ProjectPath: `C:\work\甲\shop`, ProjectKind: "script", ProjectLabel: `甲\shop`, Evidence: []string{`启动脚本 C:\work\甲\shop\server.js`}},
+		{ID: "b", Address: "::1", Port: 3001, PID: 501, Name: "node.exe", ProjectPath: `D:\work\乙\shop`, ProjectKind: "script", ProjectLabel: `乙\shop`, Evidence: []string{`启动脚本 D:\work\乙\shop\server.js`}},
 	}, nil
 }
 
@@ -78,11 +83,24 @@ func TestDesktopWindowAndTray(t *testing.T) {
 	}
 	className := fmt.Sprintf("PortPeek.Test.%d.%d", os.Getpid(), time.Now().UnixNano())
 	finished := make(chan struct{})
+	nextRead := make(chan chan struct{}, 1)
+	load := func(ctx context.Context) ([]snapshotRow, error) {
+		select {
+		case release := <-nextRead:
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		default:
+		}
+		return desktopFixtureRows(ctx)
+	}
 	var loopErr error
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		loopErr = runDesktopInstance(className, desktopFixtureRows)
+		loopErr = runDesktopInstance(className, load)
 		close(finished)
 	}()
 	var hwnd win.HWND
@@ -136,8 +154,12 @@ func TestDesktopWindowAndTray(t *testing.T) {
 	win.PostMessage(hwnd, win.WM_CLOSE, 0, 0)
 	wait("hidden before tray activation", func() bool { return win.GetWindowThreadProcessId(hwnd, nil) == threadID && !win.IsWindowVisible(hwnd) })
 
-	point := uintptr(120 | 120<<16)
-	win.PostMessage(hwnd, wmPortTray, point, 1<<16|win.NIN_SELECT)
+	// Use the usual bottom-right edge. A menu that Windows clamps over this
+	// icon can interpret the next real click as the last item (Exit).
+	anchor := win.POINT{X: win.GetSystemMetrics(win.SM_CXSCREEN) - 16, Y: win.GetSystemMetrics(win.SM_CYSCREEN) - 16}
+	point := uintptr(uint16(anchor.X)) | uintptr(uint16(anchor.Y))<<16
+	toggle := func() { win.PostMessage(hwnd, wmPortTray, point, 1<<16|win.NIN_SELECT) }
+	toggle()
 	var popup win.HWND
 	wait("left-click menu shows both same-name project paths", func() bool {
 		var menu win.HMENU
@@ -146,9 +168,17 @@ func TestDesktopWindowAndTray(t *testing.T) {
 			return false
 		}
 		first, second := desktopTestMenuText(menu, 1), desktopTestMenuText(menu, 2)
-		return strings.Contains(first, "127.0.0.1:3000") && strings.Contains(first, `C:\work\甲\shop`) &&
-			strings.Contains(second, "[::1]:3001") && strings.Contains(second, `D:\work\乙\shop`)
+		return strings.Contains(first, "127.0.0.1:3000") && strings.Contains(first, `甲\shop`) &&
+			strings.Contains(second, "[::1]:3001") && strings.Contains(second, `乙\shop`)
 	})
+	_, _, params := (&desktopShell{hwnd: hwnd}).menuAnchor(anchor)
+	cell := params.RcExclude
+	center := win.POINT{X: (cell.Left + cell.Right) / 2, Y: (cell.Top + cell.Bottom) / 2}
+	var menuRect win.RECT
+	if !win.GetWindowRect(popup, &menuRect) || (center.X >= menuRect.Left && center.X < menuRect.Right &&
+		center.Y >= menuRect.Top && center.Y < menuRect.Bottom) {
+		t.Fatalf("menu %+v covered the tray activation point %+v", menuRect, center)
+	}
 	// From the bottom, go past "open full list" to select the second row.
 	for _, key := range []uintptr{win.VK_END, win.VK_UP, win.VK_UP, win.VK_RETURN} {
 		win.PostMessage(popup, win.WM_KEYDOWN, key, 1)
@@ -156,6 +186,35 @@ func TestDesktopWindowAndTray(t *testing.T) {
 	wait("selecting row opens the matching full path", func() bool {
 		return win.IsWindowVisible(hwnd) && strings.Contains(viewGetText(win.GetDlgItem(hwnd, viewDetailID)), `D:\work\乙\shop\server.js`)
 	})
+	for _, action := range []string{"second tray activation", "Escape", "window cancellation"} {
+		release := make(chan struct{})
+		nextRead <- release
+		toggle()
+		wait("menu visible during delayed refresh", func() bool {
+			var menu win.HMENU
+			popup, menu = desktopTestPopup(threadID)
+			return menu != 0 && strings.Contains(desktopTestMenuText(menu, 0), "正在刷新")
+		})
+		switch action {
+		case "second tray activation":
+			toggle()
+		case "Escape":
+			win.PostMessage(popup, win.WM_KEYDOWN, win.VK_ESCAPE, 1)
+		case "window cancellation":
+			win.PostMessage(hwnd, win.WM_CANCELMODE, 0, 0)
+		}
+		wait(action+" dismisses menu", func() bool {
+			p, _ := desktopTestPopup(threadID)
+			return p == 0
+		})
+		close(release)
+		wait("refresh completed after dismissal", func() bool {
+			return win.IsWindowEnabled(win.GetDlgItem(hwnd, viewRefreshID))
+		})
+		if p, _ := desktopTestPopup(threadID); p != 0 {
+			t.Fatal("completed query reopened a dismissed menu")
+		}
+	}
 	win.PostMessage(hwnd, wmPortTray, point, 1<<16|win.WM_CONTEXTMENU)
 	wait("right-click menu offers refresh and exit", func() bool {
 		var menu win.HMENU

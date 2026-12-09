@@ -49,9 +49,9 @@ try {
 }
 function ReadOwners($ids) {
     $filter = ($ids | ForEach-Object { "ProcessId = $_" }) -join ' OR '
-    $processes = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId,Name,CommandLine,CreationDate)
+    $processes = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId,Name,ExecutablePath,CommandLine,CreationDate)
     foreach ($p in $processes) {
-        $detail = @{pid = $p.ProcessId; name = $p.Name; started = UtcTicks $p.CreationDate}
+        $detail = @{pid = $p.ProcessId; name = $p.Name; exe = $p.ExecutablePath; started = UtcTicks $p.CreationDate}
         if ($p.Name -match '^(node|pythonw?(3(\.[0-9]+)?)?)\.exe$') {
             $detail.line = $p.CommandLine
         }
@@ -119,7 +119,7 @@ func queryWindows(parent context.Context, port int) ([]listener, error) {
 		}
 		return nil, fmt.Errorf("无法通过 Windows PowerShell 读取监听列表（%v）。", err)
 	}
-	return parseWindowsQuery(output, port, windowsVerifiedScript)
+	return parseWindowsQuery(output, port, windowsVerifiedScript, windowsVerifiedLocalFile)
 }
 
 func windowsVerifiedScript(name, line string) (script string, denied bool) {
@@ -131,7 +131,14 @@ func windowsVerifiedScript(name, line string) (script string, denied bool) {
 	if script == "" {
 		return "", false
 	}
-	root, err := windows.UTF16PtrFromString(script[:3])
+	return windowsVerifiedLocalFile(script)
+}
+
+func windowsVerifiedLocalFile(file string) (string, bool) {
+	if len(file) < 4 || !isDriveLetter(file[0]) || file[1] != ':' || file[2] != '\\' {
+		return "", false
+	}
+	root, err := windows.UTF16PtrFromString(file[:3])
 	if err != nil {
 		return "", false
 	}
@@ -140,9 +147,9 @@ func windowsVerifiedScript(name, line string) (script string, denied bool) {
 	default:
 		return "", false
 	}
-	info, err := os.Stat(script)
+	info, err := os.Stat(file)
 	if err != nil || !info.Mode().IsRegular() {
 		return "", os.IsPermission(err)
 	}
-	return script, false
+	return file, false
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -20,6 +21,8 @@ const (
 	viewListID
 	viewDetailID
 	viewStatusID
+	viewPathID
+	viewCopyID
 )
 
 // Use a native call whose pointer argument remains live until SendMessageW
@@ -49,6 +52,7 @@ func viewGetText(hwnd win.HWND) string {
 
 type desktopView struct {
 	parent, status, search, refresh, list, detail win.HWND
+	pathLabel, path, copyPath                     win.HWND
 	font                                          win.HFONT
 	dpi                                           int32
 	rows                                          []snapshotRow
@@ -76,16 +80,21 @@ func newDesktopView(hwnd win.HWND) (*desktopView, error) {
 	v.status = create("STATIC", "", win.SS_NOPREFIX|win.SS_CENTERIMAGE, 0, viewStatusID)
 	v.list = create("SysListView32", "TCP 监听", win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS,
 		win.WS_EX_CLIENTEDGE, viewListID)
+	v.pathLabel = create("STATIC", "完整路径", win.SS_CENTERIMAGE, 0, 0)
+	v.path = create("EDIT", "", win.WS_TABSTOP|win.ES_READONLY|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewPathID)
+	v.copyPath = create("BUTTON", "复制路径", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewCopyID)
 	v.detail = create("EDIT", "", win.WS_TABSTOP|win.ES_MULTILINE|win.ES_READONLY|win.ES_AUTOVSCROLL|win.WS_VSCROLL,
 		win.WS_EX_CLIENTEDGE, viewDetailID)
-	if v.search == 0 || v.refresh == 0 || v.status == 0 || v.list == 0 || v.detail == 0 {
+	if v.search == 0 || v.refresh == 0 || v.status == 0 || v.list == 0 || v.detail == 0 ||
+		v.pathLabel == 0 || v.path == 0 || v.copyPath == 0 {
 		return nil, errors.New("无法创建端口列表窗口控件")
 	}
+	win.EnableWindow(v.copyPath, false)
 	win.SendMessage(v.search, win.EM_SETLIMITTEXT, 1024, 0)
 	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16("搜索端口、地址、进程或项目目录")))
 	win.SetWindowTheme(v.list, viewUTF16("Explorer"), nil)
 	win.SendMessage(v.list, win.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, win.LVS_EX_FULLROWSELECT|win.LVS_EX_DOUBLEBUFFER|win.LVS_EX_LABELTIP)
-	for i, title := range []string{"端口", "监听地址", "进程 / PID", "项目目录线索"} {
+	for i, title := range []string{"端口", "监听地址", "进程 / PID", "项目或目录线索"} {
 		column := win.LVCOLUMN{Mask: win.LVCF_TEXT | win.LVCF_WIDTH | win.LVCF_SUBITEM, Cx: 120, ISubItem: int32(i), PszText: viewUTF16(title)}
 		if int32(viewSendData(v.list, win.LVM_INSERTCOLUMN, uintptr(i), unsafe.Pointer(&column))) == -1 {
 			return nil, errors.New("无法创建端口列表的列")
@@ -106,7 +115,7 @@ func (v *desktopView) updateFont(dpi int32) {
 	if font == 0 {
 		return
 	}
-	for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail} {
+	for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath} {
 		win.SendMessage(child, win.WM_SETFONT, uintptr(font), 1)
 	}
 	if v.font != 0 {
@@ -118,7 +127,7 @@ func (v *desktopView) updateFont(dpi int32) {
 func (v *desktopView) destroy() {
 	if v.font != 0 {
 		stock := win.GetStockObject(win.DEFAULT_GUI_FONT)
-		for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail} {
+		for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath} {
 			win.SendMessage(child, win.WM_SETFONT, uintptr(stock), 0)
 		}
 		win.DeleteObject(win.HGDIOBJ(v.font))
@@ -145,10 +154,15 @@ func (v *desktopView) resize() {
 	statusTop := pad + toolbar + gap
 	win.MoveWindow(v.status, pad, statusTop, width, dp(23), true)
 	tableTop := statusTop + dp(23) + dp(4)
-	detailHeight := min(dp(145), max(dp(72), (rect.Bottom-tableTop)/3))
-	tableHeight := max(1, rect.Bottom-tableTop-gap-detailHeight-pad)
+	detailHeight := min(dp(125), max(dp(62), (rect.Bottom-tableTop)/4))
+	tableHeight := max(1, rect.Bottom-tableTop-2*gap-toolbar-detailHeight-pad)
 	win.MoveWindow(v.list, pad, tableTop, width, tableHeight, true)
-	win.MoveWindow(v.detail, pad, tableTop+tableHeight+gap, width, detailHeight, true)
+	pathTop := tableTop + tableHeight + gap
+	labelWidth := dp(64)
+	win.MoveWindow(v.pathLabel, pad, pathTop, labelWidth, toolbar, true)
+	win.MoveWindow(v.path, pad+labelWidth, pathTop, max(1, width-labelWidth-gap-button), toolbar, true)
+	win.MoveWindow(v.copyPath, rect.Right-pad-button, pathTop, button, toolbar, true)
+	win.MoveWindow(v.detail, pad, pathTop+toolbar+gap, width, detailHeight, true)
 	portWidth := dp(70)
 	addrWidth := max(dp(92), min(dp(194), width/5))
 	processWidth := max(dp(115), min(dp(194), width/5))
@@ -156,6 +170,39 @@ func (v *desktopView) resize() {
 	for i, w := range []int32{portWidth, addrWidth, processWidth, pathWidth} {
 		win.SendMessage(v.list, win.LVM_SETCOLUMNWIDTH, uintptr(i), uintptr(w))
 	}
+}
+
+func desktopProjectPath(row snapshotRow) string {
+	if row.ProjectPath != "" {
+		return row.ProjectPath
+	}
+	if row.ProjectKind == "" && filepath.IsAbs(row.ProjectHint) {
+		return row.ProjectHint
+	}
+	return ""
+}
+
+func desktopProjectLabel(row snapshotRow) string {
+	if row.ProjectLabel != "" {
+		switch row.ProjectKind {
+		case "workspace":
+			return row.ProjectLabel + " · 仓库，子项目未知"
+		case "script":
+			return row.ProjectLabel + " · 启动文件目录"
+		case "directory":
+			return row.ProjectLabel + " · 工作目录"
+		case "application":
+			return row.ProjectLabel + " · 应用程序"
+		case "executable":
+			return row.ProjectLabel + " · 程序文件，项目未知"
+		default:
+			return row.ProjectLabel
+		}
+	}
+	if row.ProjectHint != "" {
+		return row.ProjectHint
+	}
+	return "项目未知"
 }
 
 func viewOwner(row snapshotRow) string {
@@ -211,8 +258,8 @@ func (v *desktopView) rebuild(preferred string) {
 	v.visible = v.visible[:0]
 	selected := 0
 	for i, row := range v.rows {
-		columns := []string{strconv.Itoa(row.Port), row.Address, viewOwner(row), row.ProjectHint}
-		if term != "" && !strings.Contains(strings.ToLower(strings.Join(columns, " ")), term) {
+		columns := []string{strconv.Itoa(row.Port), row.Address, viewOwner(row), desktopProjectLabel(row)}
+		if term != "" && !strings.Contains(strings.ToLower(strings.Join(columns, " ")+" "+desktopProjectPath(row)), term) {
 			continue
 		}
 		idx := len(v.visible)
@@ -266,6 +313,11 @@ func (v *desktopView) selectID(id string) {
 }
 
 func (v *desktopView) command(wParam, lParam uintptr) {
+	if uint16(wParam) == viewCopyID && uint16(wParam>>16) == win.BN_CLICKED && win.HWND(lParam) == v.copyPath {
+		win.SendMessage(v.path, win.EM_SETSEL, 0, ^uintptr(0))
+		win.SendMessage(v.path, win.WM_COPY, 0, 0)
+		return
+	}
 	if !v.updating && uint16(wParam) == viewSearchID && uint16(wParam>>16) == win.EN_CHANGE && win.HWND(lParam) == v.search {
 		v.rebuild(v.selected)
 	}
@@ -279,13 +331,14 @@ func (v *desktopView) notify(_ uintptr) {
 
 func (v *desktopView) updateDetail(force bool) {
 	i := int32(win.SendMessage(v.list, win.LVM_GETNEXTITEM, ^uintptr(0), win.LVNI_SELECTED))
-	text, id := "", ""
+	text, id, path := "", "", ""
 	if i >= 0 && int(i) < len(v.visible) {
 		row := v.rows[v.visible[i]]
 		id = row.ID
 		if !force && id == v.selected {
 			return
 		}
+		path = desktopProjectPath(row)
 		endpoint := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
 		text = endpoint + "    " + viewOwner(row) + "\r\n" + strings.Join(row.Evidence, "\r\n")
 	} else if !force && v.selected == "" {
@@ -295,5 +348,7 @@ func (v *desktopView) updateDetail(force bool) {
 		text = "读取监听列表失败。" + v.err.Error() + "\r\n" + text
 	}
 	v.selected = id
+	viewSetText(v.path, path)
+	win.EnableWindow(v.copyPath, path != "")
 	viewSetText(v.detail, text)
 }

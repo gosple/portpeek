@@ -7,8 +7,21 @@ struct PortRow: Identifiable, Decodable {
     let port: Int
     let pid: Int
     let name: String
+    let projectKind: String
+    let projectPath: String?
+    let projectLabel: String
     let projectHint: String
     let evidence: [String]
+
+    var displayOrder: Int {
+        switch projectKind {
+        case "project", "workspace": return 0
+        case "script": return 1
+        case "directory": return 2
+        case "application": return 3
+        default: return 4
+        }
+    }
 }
 
 @MainActor
@@ -57,7 +70,10 @@ final class PortStore: ObservableObject {
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             child.waitUntilExit()
             let snapshot = child.terminationStatus == 0
-                ? try? JSONDecoder().decode([PortRow].self, from: data) : nil
+                ? try? JSONDecoder().decode([PortRow].self, from: data).sorted {
+                    ($0.displayOrder, $0.port, $0.address, $0.pid, $0.id)
+                        < ($1.displayOrder, $1.port, $1.address, $1.pid, $1.id)
+                } : nil
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.active === child else { return }
                 self.active = nil
