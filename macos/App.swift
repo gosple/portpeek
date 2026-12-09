@@ -261,12 +261,15 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
 
     private func restartForLanguage(_ language: PortLanguage, onFailure: @escaping () -> Void) {
         language.save()
-        store.shutdown()
-        instance.restart()
-        onFailure()
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Quit and reopen PortPeek to apply the language.")
-        alert.runModal()
+        do {
+            try instance.startReplacement()
+            NSApp.terminate(nil)
+        } catch {
+            onFailure()
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Quit and reopen PortPeek to apply the language.")
+            alert.runModal()
+        }
     }
 
     private func installMenus() {
