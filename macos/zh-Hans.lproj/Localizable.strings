@@ -71,6 +71,7 @@
 "Settings…" = "设置…";
 "Shared repository, subproject unknown" = "共用仓库，子项目未知";
 "Show Port List" = "显示端口列表";
+"Show in Dock" = "在程序坞中显示";
 "Show in Finder" = "在访达中显示";
 "Show listener details in the main window" = "在主窗口查看监听详情";
 "Stop following %@" = "移除关注%@";

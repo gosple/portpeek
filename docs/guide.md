@@ -42,7 +42,7 @@ The app bundle includes the query helper and runs natively on Apple silicon and 
 - **App grouping**: Listeners belonging to the same Mac app are grouped in both the main window and menu bar preview. Select a group and click a listening address at the bottom of the window to inspect that specific listener’s port, process, PID, and evidence. Projects with identical names in different paths stay separate.
 - **Refresh**: Click the refresh button in the top-right corner or press `⌘R`.
 - **Appearance**: The main window and menu bar preview share one theme setting (System by default). Click the gear icon in either window or press `⌘,` to switch between **System**, **Light**, and **Dark**. Your choice is saved.
-- **Window & quit behavior**: Closing the main window with the red button hides it while keeping the menu bar icon active. Click the Dock icon to bring the main window back (or click it while frontmost to hide it). Press `⌘Q` to quit.
+- **Dock and windows** — PortPeek runs with its Dock icon hidden by default. After closing the main window, click the menu bar icon and choose **Open main window** or **Quit PortPeek**. To show the Dock icon, turn on **Show in Dock** in settings. This takes effect immediately and is saved for the next launch. Clicking the Dock icon brings the main window forward. Clicking it again while the window is frontmost hides it.
 
 ---
 

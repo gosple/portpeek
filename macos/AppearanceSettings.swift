@@ -29,9 +29,11 @@ enum PortAppearance: String, CaseIterable {
 
 struct AppearanceSettingsView: View {
     @AppStorage(PortAppearance.defaultsKey) private var mode = PortAppearance.system
+    @AppStorage(PortPeekApp.showInDockKey) private var showInDock = false
     @ViewState private var language = PortLanguage.saved
     @ViewState private var restarting = false
     let apply: (PortAppearance) -> Void
+    let setDockVisible: (Bool) -> Void
     let restart: (PortLanguage, @escaping () -> Void) -> Void
 
     var body: some View {
@@ -68,9 +70,12 @@ struct AppearanceSettingsView: View {
             .pickerStyle(.segmented)
             Text("Used in the main window and menu bar preview.")
                 .font(.callout).foregroundStyle(PortTheme.muted)
+            Divider()
+            Toggle("Show in Dock", isOn: $showInDock)
         }
         .padding(20).frame(width: 400)
         .foregroundStyle(PortTheme.ink).background(PortTheme.canvas)
         .onChange(of: mode, perform: apply)
+        .onChange(of: showInDock, perform: setDockVisible)
     }
 }

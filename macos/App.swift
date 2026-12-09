@@ -4,12 +4,18 @@ import SwiftUI
 @main
 @MainActor
 enum PortPeekApp {
+    static let showInDockKey = "showInDock"
+
     static func main() {
         let app = NSApplication.shared
         let delegate = PortPeekDelegate()
-        app.setActivationPolicy(.regular)
+        setDockVisible(UserDefaults.standard.bool(forKey: showInDockKey))
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    static func setDockVisible(_ visible: Bool) {
+        NSApp.setActivationPolicy(visible ? .regular : .accessory)
     }
 }
 
@@ -68,6 +74,11 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // Opening the app again from Finder should always reveal its window in menu bar mode.
+        guard sender.activationPolicy() == .regular else {
+            openWindow(selecting: nil)
+            return false
+        }
         // A Dock click can activate the app before delivering the reopen event.
         // Compare its mouse-down time to the activation, so that the first click
         // from another app raises this window and a second click hides it.
@@ -211,6 +222,9 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         }
         let view = AppearanceSettingsView(apply: { [weak self] mode in
             self?.applyAppearance(mode)
+        }, setDockVisible: { [weak self] visible in
+            PortPeekApp.setDockVisible(visible)
+            if let self, let window = self.settingsWindow { self.bringToFront(window) }
         }, restart: Self.restartForLanguage)
         let controller = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: controller)
