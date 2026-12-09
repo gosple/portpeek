@@ -110,3 +110,31 @@ func TestUIPageKeys(t *testing.T) {
 		t.Fatal("q did not exit")
 	}
 }
+
+func TestEnglishUI(t *testing.T) {
+	previous := uiLanguage
+	t.Cleanup(func() { uiLanguage = previous })
+	uiLanguage = "en"
+	m := portList{width: 85, height: 9, busy: true}
+	check := func(want ...string) {
+		t.Helper()
+		view := ansi.Strip(m.View().Content)
+		for _, s := range want {
+			if !strings.Contains(view, s) {
+				t.Errorf("missing %q in %q", s, view)
+			}
+		}
+	}
+	check("TCP listeners", "Reading local TCP listeners", "q Quit")
+	m, _ = stepUI(m, snapshotMsg{})
+	check("No visible TCP listeners found.")
+	m, _ = stepUI(m, snapshotMsg{rows: snapshotRows([]listener{{address: "::1", port: 3000, name: "本地服务", pid: 42}})})
+	check("Port", "Address", "Process / PID", "Project / source", "本地服务 / 42")
+	m, _ = stepUI(m, tea.WindowSizeMsg{Width: 35, Height: 10})
+	check("3000", "Enter View", "q Quit")
+	m, _ = stepUI(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	check("Listener details", "Listening address   [::1]:3000", "本地服务 / 42", "Esc Back", "q Quit")
+	m, _ = stepUI(m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	m, _ = stepUI(m, snapshotMsg{err: errors.New("test error")})
+	check("Refresh failed.", "3000")
+}

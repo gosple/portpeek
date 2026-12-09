@@ -29,7 +29,7 @@ cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>PortPeek</string>
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key><string>$bundle_id</string>
@@ -51,7 +51,7 @@ export GOOS=darwin CGO_ENABLED=0
 # when the user's developer-tools cache is read-only.
 swift_cache=${SWIFT_MODULE_CACHE_PATH:-"$stage/swift-cache"}
 sdk=$(xcrun --sdk macosx --show-sdk-path)
-sources=(macos/App.swift macos/PortMark.swift macos/PortStore.swift macos/Views.swift macos/StatusContent.swift macos/AppearanceSettings.swift)
+sources=(macos/App.swift macos/Localization.swift macos/PortMark.swift macos/PortStore.swift macos/Views.swift macos/StatusContent.swift macos/AppearanceSettings.swift)
 for arch in arm64 x86_64; do
     export GOARCH=$arch
     if [[ $arch == x86_64 ]]; then GOARCH=amd64; fi
@@ -77,6 +77,7 @@ fi
 xcrun swiftc -parse-as-library -module-cache-path "$swift_cache" macos/make-icon.swift -o "$stage/make-icon"
 "$stage/make-icon" "$stage/PortPeek.iconset"
 iconutil -c icns "$stage/PortPeek.iconset" -o "$contents/Resources/AppIcon.icns"
+cp -R macos/en.lproj macos/zh-Hans.lproj "$contents/Resources/"
 cp assets/portpeek-template.svg "$contents/Resources/PortPeekTemplate.svg"
 codesign --force --sign - --timestamp=none --identifier "$bundle_id.helper" "$contents/Helpers/portpeek"
 codesign --force --sign - --timestamp=none "$app"

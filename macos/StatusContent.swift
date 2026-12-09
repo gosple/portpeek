@@ -22,7 +22,7 @@ struct StatusContent: View {
                     .frame(width: 24, height: 24)
                     .help("PortPeek")
                     .accessibilityHidden(true)
-                PortSearchField(prompt: "搜索端口、项目或进程", text: $search, focus: $searching)
+                PortSearchField(prompt: String(localized: "Port, project or process"), text: $search, focus: $searching)
                 RefreshControl(store: store)
                 PortSettingsButton(action: openSettings)
             }
@@ -38,8 +38,8 @@ struct StatusContent: View {
                         if let error = store.errorMessage { StaleNotice(message: error) }
                         if matches.isEmpty {
                             VStack(spacing: 8) {
-                                Text("没有匹配的监听记录").foregroundStyle(PortTheme.muted)
-                                Button("清空搜索") { search = ""; searching = true }
+                                Text("No matching listeners").foregroundStyle(PortTheme.muted)
+                                Button("Clear search") { search = ""; searching = true }
                                     .buttonStyle(.borderless)
                             }
                             .frame(maxWidth: .infinity, minHeight: geometry.size.height)
@@ -54,15 +54,15 @@ struct StatusContent: View {
 
             HStack {
                 Button { openWindow(nil) } label: {
-                    Label("打开主窗口", systemImage: "macwindow")
+                    Label("Open main window", systemImage: "macwindow")
                 }
                 .foregroundStyle(PortTheme.accent)
                 if !store.rows.isEmpty {
-                    Text(term.isEmpty ? "\(matches.count) 条监听" : "\(matches.count) 条匹配")
+                    Text(verbatim: term.isEmpty ? AppText.listeners(matches.count) : AppText.matches(matches.count))
                         .monospacedDigit().font(.caption).foregroundStyle(PortTheme.muted)
                 }
                 Spacer()
-                Button("退出 PortPeek", action: quit)
+                Button("Quit PortPeek", action: quit)
                     .foregroundStyle(PortTheme.muted)
             }
             .buttonStyle(.borderless)
@@ -91,11 +91,11 @@ struct StatusContent: View {
                         .font(.caption).foregroundStyle(PortTheme.muted)
                         .padding(10)
                 } else {
-                    section("已关注", groups: followed)
+                    section(String(localized: "Followed"), groups: followed)
                 }
             }
             ForEach(RowGroup.allCases, id: \.self) { category in
-                section(category.rawValue, groups: groups.filter {
+                section(category.title, groups: groups.filter {
                     $0.first.group == category && !followedIDs.contains($0.id)
                 })
             }
@@ -131,10 +131,10 @@ private struct PreviewPortRow: View {
     private var row: PortRow { group.first }
     private var summary: String {
         if group.rows.count == 1 {
-            return "\(row.endpoint)，\(row.title)，\(row.processLabel)，PID \(row.pidLabel)"
+            return String(localized: "\(row.endpoint), \(row.title), \(row.processLabel), PID \(row.pidLabel)")
         }
-        let ports = group.ports.map(String.init).joined(separator: "、")
-        return "\(group.title)，\(group.rows.count) 条监听，端口 \(ports)"
+        let ports = group.ports.map(String.init).joined(separator: AppText.listSeparator)
+        return String(localized: "\(group.title), \(AppText.listeners(group.rows.count)), ports \(ports)")
     }
 
     var body: some View {
@@ -159,7 +159,7 @@ private struct PreviewPortRow: View {
                     }
                     .font(.system(.body, design: .monospaced).weight(.semibold))
                     if group.rows.count > 1 {
-                        Text("\(group.rows.count) 条监听")
+                        Text(verbatim: AppText.listeners(group.rows.count))
                             .font(.caption)
                             .foregroundStyle(PortTheme.muted)
                     } else if row.group != .processes {
@@ -183,7 +183,7 @@ private struct PreviewPortRow: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help("\(summary)\n\(group.location)")
-        .accessibilityLabel("\(summary)，\(group.location)")
-        .accessibilityHint("在主窗口查看监听详情")
+        .accessibilityLabel(String(localized: "\(summary), \(group.location)"))
+        .accessibilityHint("Show listener details in the main window")
     }
 }

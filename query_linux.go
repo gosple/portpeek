@@ -33,9 +33,9 @@ func queryProc(proc string, port int) ([]listener, error) {
 				continue // IPv6 can be disabled in the kernel.
 			}
 			if errors.Is(err, os.ErrPermission) {
-				return nil, fmt.Errorf("系统拒绝读取 %s。", path)
+				return nil, fmt.Errorf(tr("Permission denied reading %s.", "系统拒绝读取 %s。"), path)
 			}
-			return nil, fmt.Errorf("无法读取 %s（%w）。", path, err)
+			return nil, fmt.Errorf(tr("Could not read %s (%w).", "无法读取 %s（%w）。"), path, err)
 		}
 		sockets = append(sockets, rows...)
 	}
@@ -74,13 +74,13 @@ func readTCPTable(path string, ipv6 bool, port int) ([]linuxSocket, error) {
 		if err := lines.Err(); err != nil {
 			return nil, err
 		}
-		return nil, errors.New("无法识别监听表的表头")
+		return nil, errors.New(tr("Unrecognized listener table header.", "无法识别监听表的表头"))
 	}
 	var rows []linuxSocket
 	for lines.Scan() {
 		fields := strings.Fields(lines.Text())
 		if len(fields) < 10 {
-			return nil, errors.New("监听记录的字段不完整")
+			return nil, errors.New(tr("A listener record is missing fields.", "监听记录的字段不完整"))
 		}
 		if fields[3] != "0A" { // TCP_LISTEN
 			continue
@@ -88,7 +88,7 @@ func readTCPTable(path string, ipv6 bool, port int) ([]linuxSocket, error) {
 		rawAddress, rawPort, ok := strings.Cut(fields[1], ":")
 		localPort, err := strconv.ParseUint(rawPort, 16, 16)
 		if !ok || err != nil {
-			return nil, errors.New("无法识别监听端口")
+			return nil, errors.New(tr("Unrecognized listening port.", "无法识别监听端口"))
 		}
 		if port != 0 && int(localPort) != port {
 			continue
@@ -108,14 +108,14 @@ func procAddress(value string, ipv6 bool) (string, error) {
 		size = 16
 	}
 	if len(value) != size*2 {
-		return "", errors.New("无法识别监听地址的长度")
+		return "", errors.New(tr("Unexpected length for a listening address.", "无法识别监听地址的长度"))
 	}
 	raw := make([]byte, size)
 	// procfs presents IPv4 and IPv6 as native-endian 32-bit words.
 	for offset := 0; offset < size; offset += 4 {
 		word, err := strconv.ParseUint(value[offset*2:offset*2+8], 16, 32)
 		if err != nil {
-			return "", errors.New("无法识别监听地址")
+			return "", errors.New(tr("Unrecognized listening address.", "无法识别监听地址"))
 		}
 		binary.NativeEndian.PutUint32(raw[offset:], uint32(word))
 	}

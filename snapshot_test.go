@@ -48,6 +48,40 @@ func TestMacSnapshot(t *testing.T) {
 	}
 }
 
+func TestSnapshotLanguageKeepsListenerIdentityAndPaths(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "项目")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	input := []listener{
+		{address: "::1", port: 3000, pid: 12, name: "进程", cwd: dir},
+		{address: "127.0.0.1", port: 4000, pid: -1, forwarder: true},
+	}
+	original := uiLanguage
+	t.Cleanup(func() { uiLanguage = original })
+	uiLanguage = "zh-CN"
+	zh := snapshotRows(input)
+	uiLanguage = "en"
+	en := snapshotRows(input)
+	for i, row := range en {
+		other := zh[i]
+		if row.ID != other.ID || row.ProjectKind != other.ProjectKind || row.ProjectPath != other.ProjectPath ||
+			row.Name != other.Name || row.Port != other.Port || row.Address != other.Address || row.PID != other.PID {
+			t.Fatalf("listener data changed with UI language: %+v, %+v", row, other)
+		}
+	}
+	if en[0].ProjectLabel != "项目" || en[0].Evidence[0] != "Likely project directory  "+dir || zh[0].Evidence[0] != "可能的项目目录  "+dir {
+		t.Fatalf("project evidence or directory label changed unexpectedly: %+v, %+v", en[0], zh[0])
+	}
+	if en[1].ProjectLabel != "Port forwarder, backend unknown" || zh[1].ProjectLabel != "端口转发，后端未知" {
+		t.Fatalf("missing translated forwarder label: %+v, %+v", en[1], zh[1])
+	}
+}
+
 func TestReadableLocationsAndRootFallback(t *testing.T) {
 	base := t.TempDir()
 	var rows []listener

@@ -27,12 +27,12 @@ func query(port int) ([]listener, error) {
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if ctx.Err() != nil {
-		return nil, errors.New("等待系统命令 lsof 超时。")
+		return nil, errors.New(tr("Timed out waiting for lsof.", "等待系统命令 lsof 超时。"))
 	}
 	if err != nil {
 		var status *exec.ExitError
 		if !errors.As(err, &status) {
-			return nil, fmt.Errorf("无法运行系统命令 lsof（%w）。", err)
+			return nil, fmt.Errorf(tr("Could not run lsof (%w).", "无法运行系统命令 lsof（%w）。"), err)
 		}
 		return nil, lsofExitError(status.ExitCode(), port, string(output), stderr.String())
 	}
@@ -78,19 +78,19 @@ func lsofExitError(code, port int, output, stderr string) error {
 		}
 	}
 	if detail == "" {
-		detail = fmt.Sprintf("退出码 %d", code)
+		detail = fmt.Sprintf(tr("exit code %d", "退出码 %d"), code)
 	}
 	lower := strings.ToLower(detail)
 	if strings.Contains(lower, "permission denied") || strings.Contains(lower, "operation not permitted") {
-		return fmt.Errorf("系统拒绝了 lsof 查询所需的访问（%s）。", detail)
+		return fmt.Errorf(tr("Permission denied running the lsof query (%s).", "系统拒绝了 lsof 查询所需的访问（%s）。"), detail)
 	}
-	return fmt.Errorf("系统命令 lsof 未能完成查询（%s）。", detail)
+	return fmt.Errorf(tr("lsof could not complete the query (%s).", "系统命令 lsof 未能完成查询（%s）。"), detail)
 }
 
 func parseLsofListeners(output string, port int) ([]listener, error) {
 	var rows []listener
 	proc := listener{pid: -1}
-	invalid := errors.New("lsof 返回了无法识别的监听记录。")
+	invalid := errors.New(tr("lsof returned an unrecognized listener record.", "lsof 返回了无法识别的监听记录。"))
 	for _, record := range strings.Split(output, "\x00\n") {
 		if record == "" {
 			continue

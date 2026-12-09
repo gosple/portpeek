@@ -209,43 +209,62 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             bringToFront(settingsWindow)
             return
         }
-        let controller = NSHostingController(rootView: AppearanceSettingsView { [weak self] mode in
+        let view = AppearanceSettingsView(apply: { [weak self] mode in
             self?.applyAppearance(mode)
-        })
+        }, restart: Self.restartForLanguage)
+        let controller = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable]
-        window.title = "PortPeek 设置"
+        window.title = String(localized: "PortPeek Settings")
         window.isReleasedWhenClosed = false
         window.center()
         settingsWindow = window
         bringToFront(window)
     }
 
+    private static func restartForLanguage(_ language: PortLanguage, onFailure: @escaping () -> Void) {
+        language.save()
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
+            DispatchQueue.main.async {
+                if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                    NSApp.terminate(nil)
+                } else {
+                    onFailure()
+                    let alert = NSAlert()
+                    alert.messageText = String(localized: "Quit and reopen PortPeek to apply the language.")
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
     private func installMenus() {
         let menuBar = NSMenu()
         let app = NSMenu(title: "PortPeek")
-        app.addItem(withTitle: "关于 PortPeek", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: String(localized: "About PortPeek"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(withTitle: String(localized: "Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
-        app.addItem(withTitle: "隐藏 PortPeek", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "退出 PortPeek", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: String(localized: "Hide PortPeek"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: String(localized: "Quit PortPeek"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menuBar.addItem(withTitle: "PortPeek", action: nil, keyEquivalent: "").submenu = app
 
-        let edit = NSMenu(title: "编辑")
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        menuBar.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
+        let edit = NSMenu(title: String(localized: "Edit"))
+        edit.addItem(withTitle: String(localized: "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: String(localized: "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: String(localized: "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: String(localized: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        menuBar.addItem(withTitle: String(localized: "Edit"), action: nil, keyEquivalent: "").submenu = edit
 
-        let window = NSMenu(title: "窗口")
-        window.addItem(withTitle: "显示端口列表", action: #selector(showMainWindow), keyEquivalent: "0").target = self
-        window.addItem(withTitle: "刷新", action: #selector(refresh), keyEquivalent: "r").target = self
+        let window = NSMenu(title: String(localized: "Window"))
+        window.addItem(withTitle: String(localized: "Show Port List"), action: #selector(showMainWindow), keyEquivalent: "0").target = self
+        window.addItem(withTitle: String(localized: "Refresh"), action: #selector(refresh), keyEquivalent: "r").target = self
         window.addItem(.separator())
-        window.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        window.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        menuBar.addItem(withTitle: "窗口", action: nil, keyEquivalent: "").submenu = window
+        window.addItem(withTitle: String(localized: "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: String(localized: "Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        menuBar.addItem(withTitle: String(localized: "Window"), action: nil, keyEquivalent: "").submenu = window
 
         NSApp.mainMenu = menuBar
         NSApp.windowsMenu = window

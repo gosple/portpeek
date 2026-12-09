@@ -81,7 +81,7 @@ struct ListenerGroup: Identifiable {
 
     func portSummary(limit: Int) -> String {
         let ports = ports
-        let shown = ports.prefix(limit).map(String.init).joined(separator: "、")
+        let shown = ports.prefix(limit).map(String.init).joined(separator: AppText.listSeparator)
         return ports.count > limit ? "\(shown) +\(ports.count - limit)" : shown
     }
 
@@ -352,13 +352,16 @@ final class PortStore: ObservableObject {
         let pipe = Pipe()
         child.executableURL = helperURL
         child.arguments = ["--snapshot-json"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["PORTPEEK_LANG"] = AppText.helperLanguage
+        child.environment = environment
         child.standardInput = FileHandle.nullDevice
         child.standardOutput = pipe
         child.standardError = pipe
         do {
             try child.run()
         } catch {
-            errorMessage = "无法启动应用内的端口查询程序。请重新打开完整的 PortPeek.app。"
+            errorMessage = String(localized: "Could not start the query helper. Reopen the complete PortPeek.app bundle.")
             return
         }
         active = child
@@ -368,7 +371,7 @@ final class PortStore: ObservableObject {
             do { try await Task.sleep(nanoseconds: 25_000_000_000) } catch { return }
             guard let self, self.active === child, child.isRunning else { return }
             self.shutdown()
-            self.errorMessage = "等待端口查询超时，可以再刷新一次。"
+            self.errorMessage = String(localized: "The query timed out. Refresh to try again.")
         }
         let watchedPaths = followedDirectories
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -393,12 +396,12 @@ final class PortStore: ObservableObject {
                     self.applyRows(snapshot)
                     self.refreshIcons(for: snapshot)
                 } else if child.terminationStatus == 0 {
-                    self.errorMessage = "无法识别查询程序返回的监听列表。"
+                    self.errorMessage = String(localized: "The query helper returned an unreadable listener list.")
                 } else {
                     let detail = String(decoding: data.prefix(512), as: UTF8.self)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.errorMessage = detail.hasPrefix("读取 TCP 监听列表失败。")
-                        ? detail : "端口查询未完成，可以再刷新一次。"
+                    self.errorMessage = child.terminationReason == .exit && child.terminationStatus == 1 && !detail.isEmpty
+                        ? detail : String(localized: "The query did not finish. Refresh to try again.")
                 }
             }
         }

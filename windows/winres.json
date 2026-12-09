@@ -17,6 +17,11 @@
     "#1": {
       "0000": {
         "info": {
+          "0409": {
+            "ProductName": "PortPeek",
+            "FileDescription": "PortPeek local ports and projects",
+            "OriginalFilename": "PortPeek.exe"
+          },
           "0804": {
             "ProductName": "PortPeek",
             "FileDescription": "PortPeek 本机端口与项目",

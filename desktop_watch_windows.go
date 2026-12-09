@@ -92,7 +92,7 @@ func watchedDirectory(row snapshotRow, dirs []string) bool {
 func pickWatchedDirectory(owner win.HWND) (string, error) {
 	hr := win.CoInitializeEx(nil, win.COINIT_APARTMENTTHREADED)
 	if hr < 0 {
-		return "", fmt.Errorf("无法打开目录选择器（0x%08X）。", uint32(hr))
+		return "", fmt.Errorf(tr("Could not open the folder picker (0x%08X).", "无法打开目录选择器（0x%08X）。"), uint32(hr))
 	}
 	defer win.CoUninitialize()
 
@@ -101,7 +101,7 @@ func pickWatchedDirectory(owner win.HWND) (string, error) {
 	const editBox = 0x0010
 	const noNewFolderButton = 0x0200
 	var name [windows.MAX_PATH]uint16
-	info := win.BROWSEINFO{HwndOwner: owner, LpszTitle: viewUTF16("选择要关注的项目目录或上级目录"),
+	info := win.BROWSEINFO{HwndOwner: owner, LpszTitle: viewUTF16(tr("Select a project directory or parent directory to follow.", "选择要关注的项目目录或上级目录")),
 		PszDisplayName: &name[0], UlFlags: filesystemDirectories | newDialogStyle | editBox | noNewFolderButton}
 	item := win.SHBrowseForFolder(&info)
 	if item == 0 {
@@ -114,16 +114,16 @@ func pickWatchedDirectory(owner win.HWND) (string, error) {
 	getName := windows.NewLazySystemDLL("shell32.dll").NewProc("SHGetNameFromIDList")
 	result, _, _ := getName.Call(item, filesystemPath, uintptr(unsafe.Pointer(&path)))
 	if int32(result) < 0 || path == nil {
-		return "", errors.New("无法取得所选目录的完整路径。")
+		return "", errors.New(tr("Could not get the full path of the selected directory.", "无法取得所选目录的完整路径。"))
 	}
 	defer win.CoTaskMemFree(uintptr(unsafe.Pointer(path)))
 	return filepath.Clean(windows.UTF16PtrToString(path)), nil
 }
 
 func (v *desktopView) updateWatchButton() {
-	label := "关注目录…"
+	label := tr("Follow directory…", "关注目录…")
 	if len(v.watched) > 0 {
-		label = fmt.Sprintf("关注目录 (%d) ▾", len(v.watched))
+		label = fmt.Sprintf(tr("Followed directories (%d) ▾", "关注目录 (%d) ▾"), len(v.watched))
 	}
 	viewSetText(v.watchButton, label)
 }
@@ -135,7 +135,7 @@ func (v *desktopView) loadWatchSettings() bool {
 	}
 	v.watched, v.watchErr = readWatchedDirectories(v.watchKey)
 	if v.watchErr != nil {
-		win.MessageBox(v.parent, viewUTF16("无法读取关注目录。"+v.watchErr.Error()), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
+		win.MessageBox(v.parent, viewUTF16(tr("Could not read followed directories: ", "无法读取关注目录。")+v.watchErr.Error()), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
 		return false
 	}
 	v.updateWatchButton()
@@ -156,10 +156,10 @@ func (v *desktopView) manageWatchedDirectories() {
 		if menu == 0 {
 			return
 		}
-		appendDesktopItem(menu, add, "添加关注目录…", 0)
+		appendDesktopItem(menu, add, tr("Follow another directory…", "添加关注目录…"), 0)
 		appendDesktopItem(menu, 0, "", win.MF_SEPARATOR)
 		for i, dir := range v.watched {
-			appendDesktopItem(menu, uintptr(firstRemove+i), "取消关注  "+dir, 0)
+			appendDesktopItem(menu, uintptr(firstRemove+i), tr("Unfollow  ", "取消关注  ")+dir, 0)
 		}
 		var anchor win.RECT
 		win.GetWindowRect(v.watchButton, &anchor)
@@ -195,7 +195,7 @@ func (v *desktopView) setDirectoryWatched(path string, enable bool) {
 		updated = slices.Delete(updated, direct, direct+1)
 	}
 	if err := saveWatchedDirectories(v.watchKey, updated); err != nil {
-		win.MessageBox(v.parent, viewUTF16("无法保存关注目录。"+err.Error()), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
+		win.MessageBox(v.parent, viewUTF16(tr("Could not save followed directories: ", "无法保存关注目录。")+err.Error()), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
 		return
 	}
 	v.watched = updated
@@ -248,9 +248,9 @@ func (v *desktopView) showRowWatchMenu(point win.POINT) {
 		return
 	}
 	direct, viaParent := directoryWatchState(path, v.watched)
-	action := "关注此目录"
+	action := tr("Follow this directory", "关注此目录")
 	if direct >= 0 {
-		action = "取消关注此目录"
+		action = tr("Unfollow this directory", "取消关注此目录")
 	}
 	menu := win.CreatePopupMenu()
 	if menu == 0 {
@@ -259,9 +259,9 @@ func (v *desktopView) showRowWatchMenu(point win.POINT) {
 	defer win.DestroyMenu(menu)
 	appendDesktopItem(menu, 0, path, win.MF_GRAYED)
 	if viaParent {
-		hint := "上级目录已关注，也可单独关注此目录"
+		hint := tr("You follow a parent directory. You can also follow this one.", "上级目录已关注，也可单独关注此目录")
 		if direct >= 0 {
-			hint = "上级目录已关注，取消后仍会置顶"
+			hint = tr("You follow a parent directory, so this one will stay at the top.", "上级目录已关注，取消后仍会置顶")
 		}
 		appendDesktopItem(menu, 0, hint, win.MF_GRAYED)
 	}

@@ -47,7 +47,14 @@ func display(value string) string {
 	return result.String()
 }
 
-const usage = "用法  portpeek          浏览所有可见的 TCP 监听\n      portpeek <端口>   查询指定端口，例如 portpeek 3000"
+func usage() string {
+	return tr("Usage  portpeek          Browse all visible TCP listeners\n       portpeek <port>   Look up a port, e.g. portpeek 3000",
+		"用法  portpeek          浏览所有可见的 TCP 监听\n      portpeek <端口>   查询指定端口，例如 portpeek 3000")
+}
+
+func readErrorPrefix() string {
+	return tr("Could not read TCP listeners. ", "读取 TCP 监听列表失败。")
+}
 
 func isTerminal(stream any) bool {
 	file, ok := stream.(*os.File)
@@ -63,7 +70,9 @@ func run(args []string, in io.Reader, out, errOut io.Writer, lookup func(int) ([
 	if len(args) == 1 {
 		switch args[0] {
 		case "-h", "--help":
-			fmt.Fprintln(out, "查看本机可见的 TCP 监听进程和项目目录。\n"+usage)
+			fmt.Fprintln(out, tr("Find local TCP listeners and their project directories.", "查看本机可见的 TCP 监听进程和项目目录。"))
+			fmt.Fprintln(out, usage())
+			fmt.Fprintln(out, tr("Set PORTPEEK_LANG to en or zh-CN to choose the output language.", "可设置 PORTPEEK_LANG 为 en 或 zh-CN 来选择界面语言。"))
 			return 0
 		case "--version":
 			fmt.Fprintln(out, "portpeek", strings.TrimSpace(version))
@@ -78,7 +87,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer, lookup func(int) ([
 		}
 	}
 	if len(args) != 0 && port == 0 {
-		fmt.Fprintln(errOut, "请输入一个 1 到 65535 的端口号。\n"+usage)
+		fmt.Fprintln(errOut, tr("Enter a port number from 1 to 65535.", "请输入一个 1 到 65535 的端口号。"))
+		fmt.Fprintln(errOut, usage())
 		return 2
 	}
 	load := func() ([]listener, error) {
@@ -90,31 +100,31 @@ func run(args []string, in io.Reader, out, errOut io.Writer, lookup func(int) ([
 	}
 	if port == 0 && !snapshot && isTerminal(in) && isTerminal(out) && os.Getenv("TERM") != "dumb" {
 		if err := runTUI(in, out, load); err != nil {
-			fmt.Fprintf(errOut, "无法运行终端界面。%s\n", display(err.Error()))
+			fmt.Fprintf(errOut, tr("Could not open the terminal interface. %s\n", "无法运行终端界面。%s\n"), display(err.Error()))
 			return 1
 		}
 		return 0
 	}
 	rows, err := load()
 	if err != nil {
-		fmt.Fprintf(errOut, "读取 TCP 监听列表失败。%s\n", display(err.Error()))
+		fmt.Fprintln(errOut, readErrorPrefix()+display(err.Error()))
 		return 1
 	}
 	if snapshot {
 		if err := writeSnapshot(out, rows); err != nil {
-			fmt.Fprintf(errOut, "无法输出监听列表。%s\n", display(err.Error()))
+			fmt.Fprintf(errOut, tr("Could not write the listener list. %s\n", "无法输出监听列表。%s\n"), display(err.Error()))
 			return 1
 		}
 		return 0
 	}
 	if len(rows) == 0 {
 		if port == 0 {
-			fmt.Fprintln(out, "本次查询未发现可见的 TCP 监听记录。")
+			fmt.Fprintln(out, tr("No visible TCP listeners found.", "本次查询未发现可见的 TCP 监听记录。"))
 		} else {
-			fmt.Fprintf(out, "本次查询未发现可见的 TCP %d 监听记录。\n", port)
+			fmt.Fprintf(out, tr("No visible TCP listeners found on port %d.\n", "本次查询未发现可见的 TCP %d 监听记录。\n"), port)
 		}
 		if runtime.GOOS == "darwin" {
-			fmt.Fprintln(out, "当前用户可能看不到其他用户的监听进程。")
+			fmt.Fprintln(out, tr("Listeners owned by other users may be hidden.", "当前用户可能看不到其他用户的监听进程。"))
 		}
 	}
 	for i, row := range rows {
@@ -123,14 +133,14 @@ func run(args []string, in io.Reader, out, errOut io.Writer, lookup func(int) ([
 		}
 		name := display(row.name)
 		if name == "" {
-			name = "进程名未知"
+			name = tr("Unknown process", "进程名未知")
 		}
-		pid := "未知"
+		pid := tr("unknown", "未知")
 		if row.pid >= 0 {
 			pid = strconv.Itoa(row.pid)
 		}
 		addr := net.JoinHostPort(display(row.address), strconv.Itoa(row.port))
-		fmt.Fprintf(out, "%s   TCP 正在监听   %s（PID %s）\n", addr, name, pid)
+		fmt.Fprintf(out, tr("%s   TCP listening   %s (PID %s)\n", "%s   TCP 正在监听   %s（PID %s）\n"), addr, name, pid)
 		for _, line := range classifyProject(row).evidence {
 			fmt.Fprintln(out, "  "+line)
 		}

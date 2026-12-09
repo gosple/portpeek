@@ -127,6 +127,17 @@ func TestDesktopWindowAndTray(t *testing.T) {
 	if os.Getenv("PORTPEEK_GUI_INTERACTIVE_TEST") != "1" {
 		t.Skip("requires a Windows desktop and notification area")
 	}
+	previousLanguage := uiLanguage
+	defer func() { uiLanguage = previousLanguage }()
+	for _, lang := range []string{"en", "zh-CN"} {
+		t.Run(lang, func(t *testing.T) {
+			uiLanguage = lang
+			testDesktopWindowAndTray(t)
+		})
+	}
+}
+
+func testDesktopWindowAndTray(t *testing.T) {
 	className := fmt.Sprintf("PortPeek.Test.%d.%d", os.Getpid(), time.Now().UnixNano())
 	finished := make(chan struct{})
 	nextRead := make(chan chan struct{}, 1)
@@ -211,7 +222,7 @@ func TestDesktopWindowAndTray(t *testing.T) {
 	wait("left-click menu shows both same-name project paths", func() bool {
 		var menu win.HMENU
 		popup, menu = desktopTestPopup(threadID)
-		if menu == 0 || strings.Contains(desktopTestMenuText(menu, 0), "正在刷新") {
+		if menu == 0 || strings.Contains(desktopTestMenuText(menu, 0), tr("Refreshing", "正在刷新")) {
 			return false
 		}
 		first, second := desktopTestMenuText(menu, 1), desktopTestMenuText(menu, 2)
@@ -254,7 +265,7 @@ func TestDesktopWindowAndTray(t *testing.T) {
 		wait("menu visible during delayed refresh", func() bool {
 			var menu win.HMENU
 			popup, menu = desktopTestPopup(threadID)
-			return menu != 0 && strings.Contains(desktopTestMenuText(menu, 0), "正在刷新")
+			return menu != 0 && strings.Contains(desktopTestMenuText(menu, 0), tr("Refreshing", "正在刷新"))
 		})
 		switch action {
 		case "second tray activation":
@@ -280,7 +291,9 @@ func TestDesktopWindowAndTray(t *testing.T) {
 	wait("right-click menu offers refresh and exit", func() bool {
 		var menu win.HMENU
 		popup, menu = desktopTestPopup(threadID)
-		return menu != 0 && win.GetMenuItemID(menu, 1) == menuRefresh && win.GetMenuItemID(menu, 2) == menuExit
+		return menu != 0 && win.GetMenuItemID(menu, 1) == menuRefresh && win.GetMenuItemID(menu, 2) == menuExit &&
+			desktopTestMenuText(menu, 0) == tr("Open full port list", "打开完整端口列表") &&
+			desktopTestMenuText(menu, 2) == tr("Quit PortPeek", "退出 PortPeek")
 	})
 	win.PostMessage(popup, win.WM_KEYDOWN, win.VK_END, 1)
 	win.PostMessage(popup, win.WM_KEYDOWN, win.VK_RETURN, 1)

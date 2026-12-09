@@ -105,10 +105,10 @@ func runDesktopInstance(className string, load func(context.Context) ([]snapshot
 			}
 			time.Sleep(40 * time.Millisecond)
 		}
-		return errors.New("PortPeek 已在启动，请稍后从任务栏或托盘打开。")
+		return errors.New(tr("PortPeek is starting. Open it from the taskbar or system tray in a moment.", "PortPeek 已在启动，请稍后从任务栏或托盘打开。"))
 	}
 	if err != nil {
-		return fmt.Errorf("无法初始化 PortPeek（%w）。", err)
+		return fmt.Errorf(tr("Could not start PortPeek: %w", "无法初始化 PortPeek（%w）。"), err)
 	}
 	s := &desktopShell{results: make(chan desktopResult, 1), load: load}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -134,14 +134,14 @@ func runDesktopInstance(className string, load func(context.Context) ([]snapshot
 	}
 	class.CbSize = uint32(unsafe.Sizeof(class))
 	if win.RegisterClassEx(&class) == 0 {
-		return errors.New("无法注册 PortPeek 窗口。")
+		return errors.New(tr("Could not register the PortPeek window.", "无法注册 PortPeek 窗口。"))
 	}
 	s.taskbarCreated = win.RegisterWindowMessage(desktopText("TaskbarCreated"))
 	s.hwnd = win.CreateWindowEx(win.WS_EX_APPWINDOW, class.LpszClassName, desktopText("PortPeek"),
 		win.WS_OVERLAPPEDWINDOW|win.WS_CLIPCHILDREN, win.CW_USEDEFAULT, win.CW_USEDEFAULT,
 		900, 600, 0, 0, instance, nil)
 	if s.hwnd == 0 {
-		return errors.New("无法创建 PortPeek 窗口。")
+		return errors.New(tr("Could not create the PortPeek window.", "无法创建 PortPeek 窗口。"))
 	}
 	defer func() {
 		if !s.closing {
@@ -171,7 +171,7 @@ func runDesktopInstance(className string, load func(context.Context) ([]snapshot
 		switch win.GetMessage(&msg, 0, 0, 0) {
 		case -1:
 			win.DestroyWindow(s.hwnd)
-			return errors.New("无法继续读取窗口消息。")
+			return errors.New(tr("Could not read the next window message.", "无法继续读取窗口消息。"))
 		case 0:
 			return nil
 		}
@@ -499,20 +499,20 @@ func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
 		var rows []snapshotRow
 		if preview {
 			rows = trayPreview(s.rows, s.view.watched)
-			status := "项目与端口"
+			status := tr("Projects and ports", "项目与端口")
 			if !s.lastRead.IsZero() {
-				status += fmt.Sprintf(" · %d 条 · %s", len(s.rows), s.lastRead.Format("15:04:05"))
+				status += fmt.Sprintf(tr(" · Total: %d · %s", " · %d 条 · %s"), len(s.rows), s.lastRead.Format("15:04:05"))
 			}
 			switch {
 			case s.busy:
-				status += " · 正在刷新…"
+				status += tr(" · Refreshing…", " · 正在刷新…")
 			case s.lastErr != nil:
-				status += " · 读取失败"
+				status += tr(" · Refresh failed", " · 读取失败")
 				if !s.lastRead.IsZero() {
-					status += "，显示上次结果"
+					status += tr(", showing previous results", "，显示上次结果")
 				}
 			case len(rows) == 0:
-				status += " · 未发现可见记录"
+				status += tr(" · No visible listeners", " · 未发现可见记录")
 			}
 			appendDesktopItem(menu, 0, status, win.MF_GRAYED)
 			for i, row := range rows {
@@ -525,11 +525,11 @@ func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
 			}
 			appendDesktopItem(menu, 0, "", win.MF_SEPARATOR)
 		}
-		appendDesktopItem(menu, menuShow, "打开完整端口列表", 0)
+		appendDesktopItem(menu, menuShow, tr("Open full port list", "打开完整端口列表"), 0)
 		if !preview {
-			appendDesktopItem(menu, menuRefresh, "刷新托盘列表", 0)
+			appendDesktopItem(menu, menuRefresh, tr("Refresh tray list", "刷新托盘列表"), 0)
 		}
-		appendDesktopItem(menu, menuExit, "退出 PortPeek", 0)
+		appendDesktopItem(menu, menuExit, tr("Quit PortPeek", "退出 PortPeek"), 0)
 		win.SetForegroundWindow(s.hwnd)
 		cmd := int(win.TrackPopupMenuEx(menu, align|win.TPM_RETURNCMD|win.TPM_NONOTIFY|win.TPM_RIGHTBUTTON,
 			point.X, point.Y, s.hwnd, &params))

@@ -12,9 +12,9 @@ enum PortAppearance: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return String(localized: "System")
+        case .light: return String(localized: "Light")
+        case .dark: return String(localized: "Dark")
         }
     }
 
@@ -29,20 +29,47 @@ enum PortAppearance: String, CaseIterable {
 
 struct AppearanceSettingsView: View {
     @AppStorage(PortAppearance.defaultsKey) private var mode = PortAppearance.system
+    @ViewState private var language = PortLanguage.saved
+    @ViewState private var restarting = false
     let apply: (PortAppearance) -> Void
+    let restart: (PortLanguage, @escaping () -> Void) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("外观", selection: $mode) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: "Language / 语言")
+                    .accessibilityHidden(true)
+                Picker(selection: $language) {
+                    ForEach(PortLanguage.allCases, id: \.self) { choice in
+                        Text(verbatim: choice.title).tag(choice)
+                    }
+                } label: {
+                    Text(verbatim: "Language / 语言")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+            HStack {
+                Text("Restart to apply the language.")
+                    .font(.callout).foregroundStyle(PortTheme.muted)
+                Spacer()
+                Button("Restart PortPeek") {
+                    restarting = true
+                    restart(language) { restarting = false }
+                }
+                .disabled(restarting || language == PortLanguage.saved)
+            }
+            Divider()
+            Picker("Appearance", selection: $mode) {
                 ForEach(PortAppearance.allCases, id: \.self) { choice in
                     Text(verbatim: choice.title).tag(choice)
                 }
             }
             .pickerStyle(.segmented)
-            Text("主窗口和菜单栏预览共用这个设置。")
+            Text("Used in the main window and menu bar preview.")
                 .font(.callout).foregroundStyle(PortTheme.muted)
         }
-        .padding(20).frame(width: 340)
+        .padding(20).frame(width: 400)
         .foregroundStyle(PortTheme.ink).background(PortTheme.canvas)
         .onChange(of: mode, perform: apply)
     }

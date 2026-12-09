@@ -2,7 +2,13 @@
 
 # PortPeek User Guide
 
-> **Note on UI Language**: The PortPeek desktop apps and terminal output currently use Simplified Chinese labels. Every UI label referenced below includes its exact Chinese text alongside an English translation.
+## Choose a language
+
+PortPeek supports English and Simplified Chinese in the desktop apps, terminal list, and query results.
+
+- **Mac** — Click the gear in the main window or menu bar preview, or press `⌘,`. Under **Language / 语言**, select **English** or **简体中文**, then restart PortPeek from the settings window. To use your Mac’s preferred language again, select the system option and restart.
+- **Windows** — PortPeek follows your Windows display language. To open it in English for one PowerShell session, quit it from the tray, then run `$env:PORTPEEK_LANG = 'en'` and `.\PortPeek.exe` in the app folder.
+- **Terminal** — On macOS and Linux the default comes from `LC_ALL`, `LC_MESSAGES`, then `LANG`. Windows uses your display language. Set `PORTPEEK_LANG` to `en` or `zh-CN` to override the default. For example, `PORTPEEK_LANG=en portpeek 3000` runs a single lookup in English on macOS or Linux.
 
 ---
 
@@ -10,10 +16,10 @@
 
 Pin the ports and folders you work with every day so they stay at the top of your list even when processes restart or switch ports.
 
-- **Follow from a row (Mac)**: Right-click a project in the main window or menu bar preview and choose **关注此目录** (*Follow this directory*) to follow `studio/shop`, or **关注端口 3000** (*Follow port 3000*). If a row has multiple ports, pick a specific one from the **关注端口** (*Follow port*) submenu. After a refresh, the Followed view shows whichever process or project is currently listening on that port.
-- **Follow from a row (Windows)**: Right-click a project row and choose **关注此目录** (*Follow this directory*) or **取消关注此目录** (*Unfollow this directory*).
-- **Manage followed items (Mac)**: Select **关注** (*Followed*) in the main window toolbar. Type a port number and press Enter to follow it even while it is idle. Click **添加目录…** (*Add directory…*) to pick a folder, or click **×** next to an entry to remove it. Ports and directories are saved separately—a listener appears if it matches either one.
-- **Follow a parent folder**: Add a parent directory such as `work/studio` (in Mac’s **关注** tab, or via **关注目录** / *Followed directories* in the Windows main window). Any project traced to that folder or its descendants appears first in both the main window and the menu bar / tray preview, even if its port changes. You can follow both a parent folder and an individual subproject independently; removing the child keeps the parent active. Selections persist across launches.
+- **Follow from a row (Mac)**: Right-click a project in the main window or menu bar preview and choose **Follow this directory** to follow `studio/shop`, or **Follow port 3000**. If a row has multiple ports, pick a specific one from the **Follow port** submenu. After a refresh, the Followed view shows whichever process or project is currently listening on that port.
+- **Follow from a row (Windows)**: Right-click a project row and choose **Follow this directory** or **Unfollow this directory**.
+- **Manage followed items (Mac)**: Select **Followed** in the main window toolbar. Type a port number and press Enter to follow it even while it is idle. Click **Add directory…** to pick a folder, or click **×** next to an entry to remove it. Ports and directories are saved separately—a listener appears if it matches either one.
+- To **follow a parent folder** such as `work/studio`, open the **Followed** tab on Mac. On Windows, click **Follow directory…** in the main window. Once you have added a folder, the button reads **Followed directories**. Projects in that folder or its descendants appear first in the main window and menu bar or tray preview, even if their ports change. You can follow a parent folder and an individual subproject independently. Removing the child keeps the parent active. PortPeek saves your selections across launches.
 - **Refresh & search behavior**: Followed status updates whenever the port list refreshes. Searching still covers projects outside followed folders, applications, and forwarders—so if a different project takes port `3000`, you can still find it. If a followed folder shows no visible listeners, a service may still be running inside a container without a host listener.
 
 ---
@@ -32,10 +38,10 @@ The app bundle includes the query helper and runs natively on Apple silicon and 
 
 - **Menu bar preview**: Click the menu bar icon and type a port, project name, path, or process name to filter the preview. The footer shows how many listeners match. Followed matches appear first. Click a row to inspect its full path and evidence, copy the path, or reveal it in Finder when a file location is available. Click the icon again, press `Esc`, or click outside to dismiss.
 - **App & category icons**: Both lists show the Finder icon of the Mac app that owns a listening process. Port forwarders show the forwarding tool’s icon with the backend project marked as unknown. When no app bundle applies, PortPeek displays a project, forwarder, or process icon.
-- **Filter tabs & search**: The main window toolbar lets you choose **全部** (*All*), **关注** (*Followed*), **项目与目录** (*Projects & directories*), **Mac 应用** (*Mac apps*), or **其他进程** (*Other processes*). In narrow windows these filters appear in a menu beside the search field. Press `⌘F` to search across all listeners. Port numbers line up in their own column on the right.
+- **Filter tabs & search**: The main window toolbar lets you choose **All**, **Followed**, **Projects & directories**, **Mac apps**, or **Other processes**. In narrow windows these filters appear in a menu beside the search field. Press `⌘F` to search across all listeners. Port numbers line up in their own column on the right.
 - **App grouping**: Listeners belonging to the same Mac app are grouped in both the main window and menu bar preview. Select a group and click a listening address at the bottom of the window to inspect that specific listener’s port, process, PID, and evidence. Projects with identical names in different paths stay separate.
 - **Refresh**: Click the refresh button in the top-right corner or press `⌘R`.
-- **Appearance**: The main window and menu bar preview share one theme setting (System by default). Click the gear icon in either window or press `⌘,` to switch between **跟随系统** (*System*), **浅色** (*Light*), and **深色** (*Dark*). Your choice is saved.
+- **Appearance**: The main window and menu bar preview share one theme setting (System by default). Click the gear icon in either window or press `⌘,` to switch between **System**, **Light**, and **Dark**. Your choice is saved.
 - **Window & quit behavior**: Closing the main window with the red button hides it while keeping the menu bar icon active. Click the Dock icon to bring the main window back (or click it while frontmost to hide it). Press `⌘Q` to quit.
 
 ---
@@ -51,9 +57,9 @@ The app bundle includes the query helper and runs natively on Apple silicon and 
 ### Features & Controls
 
 - **System tray preview**: Click the icon with the ice-blue colon in the taskbar notification area (check the **^** overflow menu next to the clock if hidden) to preview up to 10 listeners. Starred (`★`) followed items appear first, followed by other entries with project directory clues. Click the icon again, click outside, or press `Esc` to close.
-- **Inspect & copy**: Click any entry in the tray preview to open its full path and evidence in the main window, and click **复制路径** (*Copy path*) if needed. Click **打开完整端口列表** (*Open full port list*) to view, search, or refresh all listeners.
-- **Hide & quit**: Clicking the window’s **×** button hides the window while keeping the tray icon running. To quit completely, right-click the tray icon and select **退出 PortPeek** (*Quit PortPeek*).
-- **How Windows detection works**: The desktop app queries the local machine via built-in Windows PowerShell. When only the binary location can be confirmed, details label it **程序文件** (*Executable file*). A relative script name or application install directory alone is never treated as proof of a source project.
+- **Inspect & copy**: Click any entry in the tray preview to open its full path and evidence in the main window, and click **Copy path** if needed. Click **Open full port list** to view, search, or refresh all listeners.
+- **Hide & quit**: Clicking the window’s **×** button hides the window while keeping the tray icon running. To quit completely, right-click the tray icon and select **Quit PortPeek**.
+- **How Windows detection works**: The desktop app queries the local machine via built-in Windows PowerShell. When only the binary location can be confirmed, details label it **Executable file**. A relative script name or application install directory alone is never treated as proof of a source project.
 
 ---
 

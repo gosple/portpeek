@@ -127,9 +127,9 @@ func (m portList) pageSize() int {
 func processLabel(row snapshotRow, width int) string {
 	name := row.Name
 	if name == "" {
-		name = "未知"
+		name = tr("unknown", "未知")
 	}
-	pid := "未知"
+	pid := tr("unknown", "未知")
 	if row.PID >= 0 {
 		pid = strconv.Itoa(row.PID)
 	}
@@ -142,7 +142,7 @@ func processLabel(row snapshotRow, width int) string {
 func (m portList) detailLines() []string {
 	row := m.rows[m.cursor]
 	addr := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
-	lines := []string{"监听地址   " + addr, "进程 / PID   " + processLabel(row, 0), ""}
+	lines := []string{tr("Listening address   ", "监听地址   ") + addr, tr("Process / PID   ", "进程 / PID   ") + processLabel(row, 0), ""}
 	lines = append(lines, row.Evidence...)
 	return strings.Split(ansi.Hardwrap(strings.Join(lines, "\n"), m.width, true), "\n")
 }
@@ -172,28 +172,31 @@ func (m portList) tableLine(port, address, process, hint string) string {
 }
 
 func (m portList) View() tea.View {
-	title := "PortPeek   TCP 监听"
-	keys := "↑↓ 选择   PgUp/PgDn 翻页   Enter 详情   r 刷新   q 退出"
-	if m.width < 60 {
-		keys = "↑↓ 选择  Enter 详情  r 刷新  q 退出"
+	title := tr("PortPeek   TCP listeners", "PortPeek   TCP 监听")
+	keys := tr("↑↓ Move   PgUp/PgDn Page   Enter Details   r Refresh   q Quit", "↑↓ 选择   PgUp/PgDn 翻页   Enter 详情   r 刷新   q 退出")
+	if m.width < 62 {
+		keys = tr("↑↓  Enter View  r Refresh  q Quit", "↑↓ 选择  Enter 详情  r 刷新  q 退出")
 	}
 	var body []string
 	switch {
 	case m.detail:
-		title = "PortPeek   监听详情"
-		keys = "↑↓ 滚动   PgUp/PgDn 翻页   Esc 返回   q 退出"
+		title = tr("PortPeek   Listener details", "PortPeek   监听详情")
+		keys = tr("↑↓ Scroll   PgUp/PgDn Page   Esc Back   q Quit", "↑↓ 滚动   PgUp/PgDn 翻页   Esc 返回   q 退出")
+		if m.width < 48 {
+			keys = tr("↑↓ Scroll  Esc Back  q Quit", "↑↓ 滚动  Esc 返回  q 退出")
+		}
 		lines := m.detailLines()
 		offset := min(m.detailOffset, max(0, len(lines)-max(1, m.height-2)))
 		body = lines[offset:]
 	case len(m.rows) > 0:
 		title += fmt.Sprintf("   %d / %d", m.cursor+1, len(m.rows))
 		if m.busy {
-			title += "   正在刷新…"
+			title += tr("   Refreshing…", "   正在刷新…")
 		}
 		if m.err != nil {
-			body = append(body, "刷新失败，保留上次结果。"+display(m.err.Error()))
+			body = append(body, tr("Refresh failed. Showing previous results. ", "刷新失败，保留上次结果。")+display(m.err.Error()))
 		}
-		head := m.tableLine("端口", "监听地址", "进程 / PID", "项目 / 来源")
+		head := m.tableLine(tr("Port", "端口"), tr("Address", "监听地址"), tr("Process / PID", "进程 / PID"), tr("Project / source", "项目 / 来源"))
 		body = append(body, uiDim.Render("  "+head))
 		page := m.pageSize()
 		first := m.cursor / page * page
@@ -202,13 +205,13 @@ func (m portList) View() tea.View {
 			hint := row.ProjectLabel
 			switch row.ProjectKind {
 			case "application":
-				hint = "应用 · " + hint
+				hint = tr("App · ", "应用 · ") + hint
 			case "executable":
-				hint = "程序 · " + hint
+				hint = tr("Executable · ", "程序 · ") + hint
 			case "workspace":
-				hint = "仓库 · " + hint
+				hint = tr("Repository · ", "仓库 · ") + hint
 			case "directory":
-				hint = "工作目录 · " + hint
+				hint = tr("Working directory · ", "工作目录 · ") + hint
 			}
 			line := m.tableLine(strconv.Itoa(row.Port), row.Address, processLabel(row, min(25, m.width/4)), hint)
 			if i == m.cursor {
@@ -219,12 +222,12 @@ func (m portList) View() tea.View {
 			body = append(body, line)
 		}
 	default:
-		keys = "r 刷新   q 退出"
-		status := "本次查询未发现可见的 TCP 监听记录。"
+		keys = tr("r Refresh   q Quit", "r 刷新   q 退出")
+		status := tr("No visible TCP listeners found.", "本次查询未发现可见的 TCP 监听记录。")
 		if m.busy {
-			status = "正在读取本机 TCP 监听…"
+			status = tr("Reading local TCP listeners…", "正在读取本机 TCP 监听…")
 		} else if m.err != nil {
-			status = "读取 TCP 监听列表失败。" + display(m.err.Error())
+			status = readErrorPrefix() + display(m.err.Error())
 		}
 		body = strings.Split(ansi.Hardwrap(status, m.width, true), "\n")
 	}

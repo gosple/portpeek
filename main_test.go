@@ -16,7 +16,7 @@ func TestCLI(t *testing.T) {
 		code     int
 		want     string
 	}{
-		{args: []string{"--help"}, want: usage},
+		{args: []string{"--help"}, want: usage()},
 		{args: []string{"--version"}, want: strings.TrimSpace(version)},
 		{args: []string{"65536"}, code: 2, want: "1 到 65535"},
 		{args: []string{"0"}, code: 2, want: "1 到 65535"},
@@ -86,5 +86,34 @@ func TestNoArgsInPipePrintsAllListenersOnce(t *testing.T) {
 	if code != 0 || calls != 1 || errOut.Len() != 0 || strings.Contains(text, "\x1b") ||
 		strings.Count(text, "TCP 正在监听") != 3 || !strings.HasPrefix(text, "127.0.0.1:443") {
 		t.Fatalf("code=%d queries=%d out=%q err=%q", code, calls, text, &errOut)
+	}
+}
+
+func TestEnglishCLI(t *testing.T) {
+	previous := uiLanguage
+	t.Cleanup(func() { uiLanguage = previous })
+	uiLanguage = "en"
+	for _, tc := range []struct {
+		arg  string
+		rows []listener
+		err  error
+		code int
+		want string
+	}{
+		{arg: "--help", want: "Set PORTPEEK_LANG to en or zh-CN"},
+		{arg: "0", code: 2, want: "Enter a port number from 1 to 65535."},
+		{arg: "3000", want: "No visible TCP listeners found on port 3000."},
+		{arg: "3000", err: errors.New("test error"), code: 1, want: "Could not read TCP listeners. test error"},
+		{arg: "3000", rows: []listener{{address: "::1", port: 3000, name: "本地服务", pid: -1}}, want: "[::1]:3000   TCP listening   本地服务 (PID unknown)"},
+	} {
+		var out, errOut bytes.Buffer
+		got := run([]string{tc.arg}, nil, &out, &errOut, func(int) ([]listener, error) { return tc.rows, tc.err })
+		output := &out
+		if tc.code != 0 {
+			output = &errOut
+		}
+		if got != tc.code || !strings.Contains(output.String(), tc.want) {
+			t.Errorf("portpeek %s: code=%d out=%q err=%q; want code=%d, %q", tc.arg, got, &out, &errOut, tc.code, tc.want)
+		}
 	}
 }

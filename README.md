@@ -87,7 +87,7 @@ go install github.com/gosple/portpeek@latest
 - **macOS**: Drag `PortPeek.app` into **Applications**, launch it, and click the menu bar icon to preview listeners or press `⌘R` to refresh. Right-click any row to follow its directory or port.
 - **Windows**: Extract and run `PortPeek.exe`, then click the tray icon with the ice-blue colon to preview up to 10 listeners (`★` followed items first) or open the full searchable window.
 
-> **UI Language Note**: The desktop apps and terminal output currently use Simplified Chinese labels. English UI localization is on the roadmap, and the [User Guide](docs/guide.md) maps every button and menu label to English.
+PortPeek supports English and Simplified Chinese. The desktop apps follow your display language by default. On Mac, click the gear icon or press `⌘,`, choose **English** or **简体中文** under **Language / 语言**, and restart PortPeek to apply your choice.
 
 ### 2. Terminal TUI (`portpeek`)
 
@@ -108,14 +108,16 @@ portpeek 3000
 ```
 
 ```text
-127.0.0.1:3000   TCP 正在监听   node（PID 8421）
-  可能的项目目录  /Users/me/work/studio/shop
-  进程工作目录  /Users/me/work/studio/shop
-  依据  /Users/me/work/studio/shop：目录中有 package.json。
-  如果多个应用共用这个目录，具体子项目未知。
+127.0.0.1:3000   TCP listening   node (PID 8421)
+  Likely project directory  /Users/me/work/studio/shop
+  Working directory  /Users/me/work/studio/shop
+  Evidence  /Users/me/work/studio/shop: contains package.json.
+  If several apps share this directory, the specific subproject is unknown.
 ```
 
 When piped or redirected, `portpeek` prints a single snapshot and exits (`0` on success including empty results, `1` on lookup failure, `2` on invalid arguments).
+
+Set `PORTPEEK_LANG` to `en` or `zh-CN` to choose a language for the terminal. For example, run `PORTPEEK_LANG=en portpeek 3000` on macOS or Linux.
 
 For complete desktop workflows, theme settings, following parent folders, and keybindings, see the **[User Guide](docs/guide.md)**.
 
@@ -163,7 +165,6 @@ go build .
 
 ## Roadmap
 
-- [ ] English / bilingual localization for desktop apps and CLI output
 - [ ] Package manager distribution via Homebrew, Scoop, and Winget
 - [ ] GitHub Actions CI & automated multi-platform releases
 - [ ] Additional runtime & framework project heuristics

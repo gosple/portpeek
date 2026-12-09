@@ -87,6 +87,8 @@ go install github.com/gosple/portpeek@latest
 - **macOS**：将 `PortPeek.app` 拖入「应用程序」并启动，点击顶部菜单栏的单色括号冒号图标即可预览端口，按 `⌘R` 刷新；右键项目行即可关注目录或端口。
 - **Windows**：解压后双击 `PortPeek.exe`，点击任务栏右下角的冰蓝冒号图标预览最多十条监听（`★` 关注项排在最前），或打开主窗口搜索与查看详情。
 
+桌面版支持简体中文和英文，默认跟随系统显示语言。在 Mac 上点击齿轮或按 `⌘,`，在「Language / 语言」里选择 English 或简体中文，然后重新启动 PortPeek 即可生效。
+
 ### 2. 终端交互界面（`portpeek`）
 
 在终端直接输入 `portpeek`，打开按端口号排序的 Bubble Tea 列表：
@@ -114,6 +116,8 @@ portpeek 3000
 ```
 
 当输出被管道或重定向到文件时，`portpeek` 会打印一次完整监听列表后直接退出（查询成功含空结果退出码为 `0`，读取失败为 `1`，参数错误为 `2`）。
+
+终端可通过 `PORTPEEK_LANG` 指定 `en` 或 `zh-CN`。例如在 macOS 或 Linux 上，运行 `PORTPEEK_LANG=en portpeek 3000` 即可用英文查看该端口。
 
 完整的关注规则、主题切换、快捷键与各平台交互细节，请参阅 **[详细使用指南](docs/guide.zh-CN.md)**。
 
@@ -161,7 +165,6 @@ go build .
 
 ## 后续规划（Roadmap）
 
-- [ ] 桌面端与 CLI 的英文 / 双语界面本地化支持
 - [ ] 上架 Homebrew、Scoop 与 Winget 包管理器
 - [ ] 配置 GitHub Actions 自动化 CI 测试与多平台发版流水线
 - [ ] 扩展更多主流开发框架与运行时的项目目录识别规则

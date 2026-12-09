@@ -86,7 +86,7 @@ func query(port int) ([]listener, error) {
 func queryWindows(parent context.Context, port int) ([]listener, error) {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
-		return nil, fmt.Errorf("无法取得 Windows 系统目录（%v）。", err)
+		return nil, fmt.Errorf(tr("Could not locate the Windows system directory (%v).", "无法取得 Windows 系统目录（%v）。"), err)
 	}
 	exe := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
 	filter := "State = 2"
@@ -110,14 +110,14 @@ func queryWindows(parent context.Context, port int) ([]listener, error) {
 		return nil, parent.Err()
 	}
 	if ctx.Err() != nil && !bytes.Contains(output, []byte{'\n'}) {
-		return nil, errors.New("读取 Windows 的 TCP 监听列表超时。")
+		return nil, errors.New(tr("Timed out reading TCP listeners from Windows.", "读取 Windows 的 TCP 监听列表超时。"))
 	}
 	if err != nil && len(bytes.TrimSpace(output)) == 0 {
 		var exit *exec.ExitError
 		if os.IsPermission(err) || errors.As(err, &exit) && exit.ExitCode() == 5 {
-			return nil, errors.New("系统拒绝读取 Windows 的 TCP 监听列表。")
+			return nil, errors.New(tr("Permission denied reading TCP listeners from Windows.", "系统拒绝读取 Windows 的 TCP 监听列表。"))
 		}
-		return nil, fmt.Errorf("无法通过 Windows PowerShell 读取监听列表（%v）。", err)
+		return nil, fmt.Errorf(tr("Could not read TCP listeners using Windows PowerShell (%v).", "无法通过 Windows PowerShell 读取监听列表（%v）。"), err)
 	}
 	return parseWindowsQuery(output, port, windowsVerifiedScript, windowsVerifiedLocalFile)
 }

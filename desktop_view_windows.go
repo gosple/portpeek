@@ -71,7 +71,7 @@ func newDesktopView(hwnd win.HWND, watchKey string) (*desktopView, error) {
 	common := win.INITCOMMONCONTROLSEX{DwICC: win.ICC_LISTVIEW_CLASSES}
 	common.DwSize = uint32(unsafe.Sizeof(common))
 	if !win.InitCommonControlsEx(&common) {
-		return nil, errors.New("无法初始化 Windows 列表控件")
+		return nil, errors.New(tr("Could not initialize the Windows list controls.", "无法初始化 Windows 列表控件"))
 	}
 
 	dirs, watchErr := readWatchedDirectories(watchKey)
@@ -82,30 +82,33 @@ func newDesktopView(hwnd win.HWND, watchKey string) (*desktopView, error) {
 			0, 0, 0, 0, hwnd, win.HMENU(id), instance, nil)
 	}
 	v.search = create("EDIT", "", win.WS_TABSTOP|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewSearchID)
-	v.refresh = create("BUTTON", "刷新", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewRefreshID)
+	v.refresh = create("BUTTON", tr("Refresh", "刷新"), win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewRefreshID)
 	v.watchButton = create("BUTTON", "", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewWatchID)
 	v.status = create("STATIC", "", win.SS_NOPREFIX|win.SS_CENTERIMAGE, 0, viewStatusID)
-	v.list = create("SysListView32", "项目与端口", win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS,
+	v.list = create("SysListView32", tr("Projects and ports", "项目与端口"), win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS,
 		win.WS_EX_CLIENTEDGE, viewListID)
-	v.pathLabel = create("STATIC", "完整路径", win.SS_CENTERIMAGE, 0, 0)
+	v.pathLabel = create("STATIC", tr("Full path", "完整路径"), win.SS_CENTERIMAGE, 0, 0)
 	v.path = create("EDIT", "", win.WS_TABSTOP|win.ES_READONLY|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewPathID)
-	v.copyPath = create("BUTTON", "复制路径", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewCopyID)
+	v.copyPath = create("BUTTON", tr("Copy path", "复制路径"), win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewCopyID)
 	v.detail = create("EDIT", "", win.WS_TABSTOP|win.ES_MULTILINE|win.ES_READONLY|win.ES_AUTOVSCROLL|win.WS_VSCROLL,
 		win.WS_EX_CLIENTEDGE, viewDetailID)
 	if v.search == 0 || v.refresh == 0 || v.status == 0 || v.list == 0 || v.detail == 0 ||
 		v.pathLabel == 0 || v.path == 0 || v.copyPath == 0 || v.watchButton == 0 {
-		return nil, errors.New("无法创建端口列表窗口控件")
+		return nil, errors.New(tr("Could not create the port list controls.", "无法创建端口列表窗口控件"))
 	}
 	v.updateWatchButton()
 	win.EnableWindow(v.copyPath, false)
 	win.SendMessage(v.search, win.EM_SETLIMITTEXT, 1024, 0)
-	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16("搜索所有项目、端口、地址或进程")))
+	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16(tr("Project, port, address or process", "搜索所有项目、端口、地址或进程"))))
 	win.SetWindowTheme(v.list, viewUTF16("Explorer"), nil)
 	win.SendMessage(v.list, win.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, win.LVS_EX_FULLROWSELECT|win.LVS_EX_DOUBLEBUFFER|win.LVS_EX_LABELTIP)
-	for i, title := range []string{"项目或来源", "端口", "监听地址", "进程 / PID"} {
+	for i, title := range []string{
+		tr("Project or source", "项目或来源"), tr("Port", "端口"),
+		tr("Listening address", "监听地址"), tr("Process / PID", "进程 / PID"),
+	} {
 		column := win.LVCOLUMN{Mask: win.LVCF_TEXT | win.LVCF_WIDTH | win.LVCF_SUBITEM, Cx: 120, ISubItem: int32(i), PszText: viewUTF16(title)}
 		if int32(viewSendData(v.list, win.LVM_INSERTCOLUMN, uintptr(i), unsafe.Pointer(&column))) == -1 {
-			return nil, errors.New("无法创建端口列表的列")
+			return nil, errors.New(tr("Could not create the port list columns.", "无法创建端口列表的列"))
 		}
 	}
 	v.resize()
@@ -156,8 +159,8 @@ func (v *desktopView) resize() {
 	dp := func(n int32) int32 { return (n*dpi + 48) / 96 }
 	pad, gap, toolbar := dp(14), dp(8), dp(30)
 	width := max(1, rect.Right-2*pad)
-	button := dp(74)
-	watchWidth := dp(120)
+	button := dp(82)
+	watchWidth := dp(176)
 	win.MoveWindow(v.search, pad, pad, max(1, width-button-watchWidth-2*gap), toolbar, true)
 	win.MoveWindow(v.watchButton, rect.Right-pad-button-gap-watchWidth, pad, watchWidth, toolbar, true)
 	win.MoveWindow(v.refresh, rect.Right-pad-button, pad, button, toolbar, true)
@@ -174,7 +177,7 @@ func (v *desktopView) resize() {
 	win.MoveWindow(v.copyPath, rect.Right-pad-button, pathTop, button, toolbar, true)
 	win.MoveWindow(v.detail, pad, pathTop+toolbar+gap, width, detailHeight, true)
 	portWidth := dp(70)
-	addrWidth := max(dp(92), min(dp(194), width/5))
+	addrWidth := max(dp(128), min(dp(194), width/5))
 	pathWidth := max(dp(160), min(dp(320), width*2/5))
 	processWidth := max(dp(115), width-pathWidth-portWidth-addrWidth-dp(21))
 	for i, w := range []int32{pathWidth, portWidth, addrWidth, processWidth} {
@@ -196,15 +199,15 @@ func desktopProjectLabel(row snapshotRow) string {
 	if row.ProjectLabel != "" {
 		switch row.ProjectKind {
 		case "workspace":
-			return row.ProjectLabel + " · 仓库，子项目未知"
+			return row.ProjectLabel + tr(" · Repository, subproject unknown", " · 仓库，子项目未知")
 		case "script":
-			return row.ProjectLabel + " · 启动文件目录"
+			return row.ProjectLabel + tr(" · Launch file directory", " · 启动文件目录")
 		case "directory":
-			return row.ProjectLabel + " · 工作目录"
+			return row.ProjectLabel + tr(" · Working directory", " · 工作目录")
 		case "application":
-			return row.ProjectLabel + " · 应用程序"
+			return row.ProjectLabel + tr(" · Application", " · 应用程序")
 		case "executable":
-			return row.ProjectLabel + " · 程序文件，项目未知"
+			return row.ProjectLabel + tr(" · Executable, project unknown", " · 程序文件，项目未知")
 		default:
 			return row.ProjectLabel
 		}
@@ -212,15 +215,15 @@ func desktopProjectLabel(row snapshotRow) string {
 	if row.ProjectHint != "" {
 		return row.ProjectHint
 	}
-	return "项目未知"
+	return tr("Unknown project", "项目未知")
 }
 
 func viewOwner(row snapshotRow) string {
 	name := row.Name
 	if name == "" {
-		name = "进程名未知"
+		name = tr("Unknown process", "进程名未知")
 	}
-	pid := "未知"
+	pid := tr("unknown", "未知")
 	if row.PID >= 0 {
 		pid = strconv.Itoa(row.PID)
 	}
@@ -243,27 +246,27 @@ func (v *desktopView) updateStatus() {
 	var status string
 	switch {
 	case v.loading:
-		status = "正在读取本机 TCP 监听…"
+		status = tr("Reading local TCP listeners…", "正在读取本机 TCP 监听…")
 	case v.err != nil:
-		status = "读取失败。"
+		status = tr("Refresh failed.", "读取失败。")
 		if len(v.rows) > 0 {
-			status += "列表保留上次查询结果。"
+			status += tr(" Showing previous results.", "列表保留上次查询结果。")
 		}
 		status += " " + v.err.Error()
 	case len(v.rows) == 0:
-		status = "当前用户没有可见的 TCP 监听。"
+		status = tr("No TCP listeners visible to this user.", "当前用户没有可见的 TCP 监听。")
 	case len(v.visible) != len(v.rows):
-		status = fmt.Sprintf("项目与端口   匹配 %d 条，共 %d 条", len(v.visible), len(v.rows))
+		status = fmt.Sprintf(tr("Listeners   Showing %d of %d", "项目与端口   匹配 %d 条，共 %d 条"), len(v.visible), len(v.rows))
 	default:
-		status = fmt.Sprintf("项目与端口   共 %d 条监听", len(v.rows))
+		status = fmt.Sprintf(tr("Listeners   Total: %d", "项目与端口   共 %d 条监听"), len(v.rows))
 	}
 	if v.watchErr != nil {
-		status += "   关注目录读取失败。"
+		status += tr("   Could not read followed directories.", "   关注目录读取失败。")
 	} else if !v.loading && v.err == nil && len(v.watched) > 0 {
 		if v.watchedCount == 0 {
-			status += "   本次未发现能归到关注目录的监听。"
+			status += tr("   No listeners in followed directories.", "   本次未发现能归到关注目录的监听。")
 		} else {
-			status += fmt.Sprintf("   关注目录下共 %d 条监听", v.watchedCount)
+			status += fmt.Sprintf(tr("   In followed directories: %d", "   关注目录下共 %d 条监听"), v.watchedCount)
 		}
 	}
 	viewSetText(v.status, status)
@@ -390,7 +393,7 @@ func (v *desktopView) updateDetail(force bool) {
 		return
 	}
 	if v.err != nil {
-		text = "读取监听列表失败。" + v.err.Error() + "\r\n" + text
+		text = tr("Could not read the listener list: ", "读取监听列表失败。") + v.err.Error() + "\r\n" + text
 	}
 	v.selected = id
 	viewSetText(v.path, path)

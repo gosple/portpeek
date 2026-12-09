@@ -18,6 +18,37 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func TestDesktopEnglishControls(t *testing.T) {
+	previousLanguage := uiLanguage
+	uiLanguage = "en"
+	t.Cleanup(func() { uiLanguage = previousLanguage })
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	parent := win.CreateWindowEx(0, viewUTF16("STATIC"), nil, win.WS_OVERLAPPEDWINDOW,
+		0, 0, 540, 380, 0, 0, win.GetModuleHandle(nil), nil)
+	if parent == 0 {
+		t.Fatal("could not create a native test window")
+	}
+	defer win.DestroyWindow(parent)
+	v, err := newDesktopView(parent, fmt.Sprintf(`Software\PortPeek.Test.%d.%d`, os.Getpid(), time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.destroy()
+	v.setSnapshot([]snapshotRow{{ID: "1", ProjectKind: "script", ProjectLabel: `甲\shop`}}, nil, false)
+	for control, want := range map[win.HWND]string{
+		v.refresh: "Refresh", v.pathLabel: "Full path", v.copyPath: "Copy path",
+		v.watchButton: "Follow directory…", v.status: "Listeners   Total: 1",
+	} {
+		if got := viewGetText(control); got != want {
+			t.Errorf("control text = %q, want %q", got, want)
+		}
+	}
+	if got := desktopSourceLabel(v.rows[0]); got != `甲\shop · Launch file directory` {
+		t.Errorf("project label = %q", got)
+	}
+}
+
 func TestDesktopWindowPortsAndProjects(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

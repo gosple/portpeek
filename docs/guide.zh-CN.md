@@ -2,7 +2,13 @@
 
 # PortPeek 详细使用指南
 
-本页收纳了 PortPeek 在桌面端与终端下的完整交互说明、关注规则与边界细节。
+## 切换语言
+
+桌面窗口、终端列表和端口查询结果都支持简体中文和英文。
+
+- **Mac** 默认跟随系统。点击主窗口或菜单栏预览中的齿轮，也可以按 `⌘,`。在「Language / 语言」里选择 English 或简体中文，然后在设置窗口里重新启动 PortPeek。想恢复系统语言时，选「跟随系统」并重启。
+- **Windows** 默认跟随 Windows 显示语言。想在中文系统里临时用英文版，可以先从托盘退出 PortPeek，在程序目录打开 PowerShell，依次运行 `$env:PORTPEEK_LANG = 'en'` 和 `.\PortPeek.exe`。
+- **终端** 在 macOS 和 Linux 上依次读取 `LC_ALL`、`LC_MESSAGES`、`LANG`，在 Windows 上跟随显示语言。需要指定语言时，可将 `PORTPEEK_LANG` 设为 `en` 或 `zh-CN`。例如在 macOS 或 Linux 上运行 `PORTPEEK_LANG=en portpeek 3000`，这一次查询就会用英文输出。
 
 ---
 

@@ -87,14 +87,14 @@ func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string
 		json.Unmarshal(header, &failure)
 		switch failure.ListError {
 		case "InvalidClass", "InvalidNamespace":
-			return nil, fmt.Errorf("Windows 缺少 TCP 连接查询服务（%s）。", failure.ListError)
+			return nil, fmt.Errorf(tr("The Windows TCP connection service is unavailable (%s).", "Windows 缺少 TCP 连接查询服务（%s）。"), failure.ListError)
 		case "InvalidQuery", "NotSupported":
-			return nil, fmt.Errorf("Windows 无法执行此监听查询（%s）。", failure.ListError)
+			return nil, fmt.Errorf(tr("Windows could not query TCP listeners (%s).", "Windows 无法执行此监听查询（%s）。"), failure.ListError)
 		}
 		if windowsErrorCode.MatchString(failure.ListError) {
-			return nil, fmt.Errorf("Windows 查询监听表时返回系统错误 %s。", failure.ListError)
+			return nil, fmt.Errorf(tr("Windows returned system error %s while querying TCP listeners.", "Windows 查询监听表时返回系统错误 %s。"), failure.ListError)
 		}
-		return nil, errors.New("未能从 Windows 系统读取完整的 TCP 监听列表。")
+		return nil, errors.New(tr("Could not read the full list of TCP listeners from Windows.", "未能从 Windows 系统读取完整的 TCP 监听列表。"))
 	}
 	type owner struct {
 		PID     *int
@@ -116,10 +116,10 @@ func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string
 	rows := make([]listener, 0, len(sockets))
 	for _, socket := range sockets {
 		if socket.Address == "" || socket.PID == nil || socket.Port < 1 || socket.Port > 65535 {
-			return nil, errors.New("Windows 返回了不完整的监听记录。")
+			return nil, errors.New(tr("Windows returned an incomplete listener record.", "Windows 返回了不完整的监听记录。"))
 		}
 		if wantedPort != 0 && socket.Port != wantedPort {
-			return nil, errors.New("Windows 返回的监听端口与查询不符。")
+			return nil, errors.New(tr("Windows returned a listening port that does not match the query.", "Windows 返回的监听端口与查询不符。"))
 		}
 		row := listener{address: socket.Address, port: socket.Port, pid: *socket.PID}
 		p, found := owners[row.pid]
