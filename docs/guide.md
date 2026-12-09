@@ -31,6 +31,7 @@ Pin the ports and folders you work with every day so they stay at the top of you
 1. Download `PortPeek_<version>_macOS_universal.zip` from [GitHub Releases](https://github.com/gosple/portpeek/releases).
 2. Extract the archive, drag **PortPeek.app** into **Applications**, and double-click to launch.
 3. A monochrome icon with a colon between two brackets appears in the macOS menu bar.
+4. If PortPeek is already running, opening the app again brings back its main window. Each Mac user has one running copy of the desktop app.
 
 The app bundle includes the query helper and runs natively on Apple silicon and Intel Macs with **macOS 13 or later**. To check your installed version, click the gear in the main window or menu bar preview. The version appears at the bottom of settings.
 

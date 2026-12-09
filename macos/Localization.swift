@@ -30,7 +30,7 @@ enum PortLanguage: CaseIterable {
         case .english: UserDefaults.standard.set(["en"], forKey: Self.preferencesKey)
         case .simplifiedChinese: UserDefaults.standard.set(["zh-Hans"], forKey: Self.preferencesKey)
         }
-        // Another process will read this preference immediately at launch.
+        // Flush the preference before the app restarts and loads its language.
         UserDefaults.standard.synchronize()
     }
 }

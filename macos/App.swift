@@ -7,8 +7,21 @@ enum PortPeekApp {
     static let showInDockKey = "showInDock"
 
     static func main() {
+        let instance: DesktopInstance
+        do {
+            guard let acquired = try DesktopInstance.acquire() else {
+                DistributedNotificationCenter.default().postNotificationName(DesktopInstance.reopenNotification,
+                    object: nil, userInfo: ["showFollowed": CommandLine.arguments.contains("--show-followed")],
+                    deliverImmediately: true)
+                return
+            }
+            instance = acquired
+        } catch {
+            NSAlert(error: error).runModal()
+            return
+        }
         let app = NSApplication.shared
-        let delegate = PortPeekDelegate()
+        let delegate = PortPeekDelegate(instance: instance)
         setDockVisible(UserDefaults.standard.bool(forKey: showInDockKey))
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
@@ -21,6 +34,7 @@ enum PortPeekApp {
 
 @MainActor
 final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private let instance: DesktopInstance
     private let store = PortStore()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
@@ -32,7 +46,11 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     private var becameActiveAt = ProcessInfo.processInfo.systemUptime
     private var raisedByReopen = false
 
+    init(instance: DesktopInstance) { self.instance = instance }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(anotherInstanceOpened(_:)),
+            name: DesktopInstance.reopenNotification, object: nil, suspensionBehavior: .deliverImmediately)
         if CommandLine.arguments.contains("--show-followed") { store.scope = .followed }
         applyAppearance(.saved)
         // A popover anchored to the menu bar can inherit its vibrant appearance.
@@ -101,6 +119,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self)
         popover.close()
         removeDismissMonitors()
         if let statusItem {
@@ -207,6 +226,10 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     }
 
     @objc private func showMainWindow() { openWindow(selecting: nil) }
+    @objc private func anotherInstanceOpened(_ notification: Notification) {
+        if notification.userInfo?["showFollowed"] as? Bool == true { store.scope = .followed }
+        showMainWindow()
+    }
     @objc private func refresh() { store.refresh() }
 
     private func applyAppearance(_ mode: PortAppearance) {
@@ -225,7 +248,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         }, setDockVisible: { [weak self] visible in
             PortPeekApp.setDockVisible(visible)
             if let self, let window = self.settingsWindow { self.bringToFront(window) }
-        }, restart: Self.restartForLanguage)
+        }, restart: { [weak self] language, onFailure in self?.restartForLanguage(language, onFailure: onFailure) })
         let controller = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable]
@@ -236,22 +259,14 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         bringToFront(window)
     }
 
-    private static func restartForLanguage(_ language: PortLanguage, onFailure: @escaping () -> Void) {
+    private func restartForLanguage(_ language: PortLanguage, onFailure: @escaping () -> Void) {
         language.save()
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
-            DispatchQueue.main.async {
-                if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                    NSApp.terminate(nil)
-                } else {
-                    onFailure()
-                    let alert = NSAlert()
-                    alert.messageText = String(localized: "Quit and reopen PortPeek to apply the language.")
-                    alert.runModal()
-                }
-            }
-        }
+        store.shutdown()
+        instance.restart()
+        onFailure()
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Quit and reopen PortPeek to apply the language.")
+        alert.runModal()
     }
 
     private func installMenus() {

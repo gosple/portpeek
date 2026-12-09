@@ -31,6 +31,7 @@
 1. 从 [GitHub Releases](https://github.com/gosple/portpeek/releases) 下载 `PortPeek_<version>_macOS_universal.zip`。
 2. 解压后将 **PortPeek.app** 拖入「应用程序」并双击打开。
 3. 启动后，屏幕顶部菜单栏会显示一个单色图标，两侧括号围着一个冒号。
+4. 同一个 Mac 用户只会运行一份桌面版。PortPeek 已经运行时，再次打开应用即可找回主窗口。
 
 应用包内含查询工具，原生支持 Apple 芯片和 Intel Mac，系统要求 **macOS 13 或更高版本**。要查看已安装的版本，点主窗口或菜单栏预览中的齿轮，设置窗口底部会显示版本号。
 
