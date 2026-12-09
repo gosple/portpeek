@@ -56,14 +56,6 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         popover.behavior = .applicationDefined
         popover.animates = false
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: StatusContent(
-            store: store,
-            openWindow: { [weak self] row in self?.openWindow(selecting: row) },
-            quit: { NSApp.terminate(nil) },
-            openSettings: { [weak self] in self?.showSettings() }
-        ))
-        // AppKit positions the popover before SwiftUI lays out its content.
-        popover.contentSize = StatusContent.size
         openWindow(selecting: nil)
     }
 
@@ -112,6 +104,15 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             return
         }
         guard let button = statusItem?.button else { return }
+        // A reused hosting controller retains the previous search after the popover closes.
+        popover.contentViewController = NSHostingController(rootView: StatusContent(
+            store: store,
+            openWindow: { [weak self] row in self?.openWindow(selecting: row) },
+            quit: { NSApp.terminate(nil) },
+            openSettings: { [weak self] in self?.showSettings() }
+        ))
+        // AppKit positions the popover before SwiftUI lays out its content.
+        popover.contentSize = StatusContent.size
         popover.appearance = NSApp.effectiveAppearance
         store.refresh()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

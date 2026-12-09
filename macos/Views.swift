@@ -71,7 +71,7 @@ extension PortRow {
     }
 
     func matches(_ term: String) -> Bool {
-        term.isEmpty || [endpoint, name, pidLabel, projectHint, projectLabel, sourceLabel, iconPath ?? ""].contains {
+        term.isEmpty || [endpoint, name, pidLabel, projectHint, projectPath ?? "", projectLabel, sourceLabel, location, iconPath ?? ""].contains {
             $0.localizedCaseInsensitiveContains(term)
         }
     }
@@ -145,6 +145,39 @@ private struct PortFollowMenuItem: View {
     }
 }
 
+struct PortSearchField: View {
+    let prompt: String
+    @Binding var text: String
+    let focus: FocusState<Bool>.Binding
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+                .foregroundStyle(PortTheme.ink)
+                .focused(focus)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    focus.wrappedValue = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain).accessibilityLabel("清空搜索")
+            }
+        }
+        .font(.callout).foregroundStyle(PortTheme.muted)
+        .padding(.horizontal, 9).frame(height: 28)
+        .background(PortTheme.panel, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(focus.wrappedValue ? PortTheme.accent : PortTheme.line)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 @MainActor
 struct WindowContent: View {
     private struct ListFilter: Hashable {
@@ -160,46 +193,29 @@ struct WindowContent: View {
         let rows = store.visibleRows
         let showingFollowed = store.activeScope == .followed
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: 10) {
                 HStack(spacing: 4) {
                     if let image = PortMark.template {
                         Image(nsImage: image).renderingMode(.template).accessibilityHidden(true)
                     }
                     Text(verbatim: "PortPeek").font(.system(size: 14, weight: .semibold))
                 }
-                Spacer(minLength: 8)
-                scopeButton("全部", .all)
-                scopeButton("关注", .followed)
-                ForEach(RowGroup.allCases, id: \.self) { group in
-                    scopeButton(group.rawValue, .group(group))
+                .fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    scopePicker.pickerStyle(.segmented).fixedSize()
+                    scopePicker.pickerStyle(.menu).fixedSize()
                 }
-                Spacer(minLength: 8)
-                RefreshControl(store: store)
-                PortSettingsButton(action: openSettings)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                PortSearchField(prompt: "搜索端口、项目或进程", text: $store.search, focus: $searching)
+                    .frame(width: 180)
+                HStack(spacing: 2) {
+                    RefreshControl(store: store)
+                    PortSettingsButton(action: openSettings)
+                }
             }
             .padding(.leading, 82).padding(.trailing, 16).frame(height: 44)
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text(showingFollowed ? "关注的端口" : "项目与端口").font(.system(size: 18, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 12)
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                        TextField("搜索所有端口、项目或进程", text: $store.search)
-                            .textFieldStyle(.plain).foregroundStyle(PortTheme.ink).focused($searching)
-                        if !store.search.isEmpty {
-                            Button { store.search = ""; searching = true } label: {
-                                Image(systemName: "xmark.circle.fill")
-                            }
-                            .buttonStyle(.plain).accessibilityLabel("清空搜索")
-                        }
-                    }
-                    .font(.callout).foregroundStyle(PortTheme.muted)
-                    .padding(.horizontal, 9).frame(width: 200, height: 28)
-                    .background(PortTheme.panel, in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(searching ? PortTheme.accent : PortTheme.line))
-                }
                 if showingFollowed {
                     FollowManager(store: store)
                 }
@@ -255,22 +271,19 @@ struct WindowContent: View {
         }
     }
 
-    private func scopeButton(_ title: String, _ scope: ListScope) -> some View {
-        let selected = store.activeScope == scope
-        return Button {
+    private var scopePicker: some View {
+        Picker("分类", selection: Binding(get: { store.activeScope }, set: { scope in
             store.scope = scope
             store.search = ""
-        } label: {
-            Text(verbatim: title).lineLimit(1)
-                .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? PortTheme.ink : PortTheme.muted)
-                .padding(.horizontal, 7).frame(height: 26)
-                .background(selected ? PortTheme.panel : .clear, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? PortTheme.line : .clear))
-                .contentShape(Rectangle())
+        })) {
+            Text("全部").tag(ListScope.all)
+            Text("关注").tag(ListScope.followed)
+            ForEach(RowGroup.allCases, id: \.self) { group in
+                Text(verbatim: group.rawValue).tag(ListScope.group(group))
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .labelsHidden()
+        .controlSize(.small)
     }
 }
 
@@ -389,6 +402,13 @@ struct ListenerIcon: View {
     }
 }
 
+private enum ListenerColumns {
+    static let spacing: CGFloat = 10
+    static let processWidth: CGFloat = 96
+
+    static func portWidth(wide: Bool) -> CGFloat { wide ? 212 : 134 }
+}
+
 @MainActor
 private struct ListenerResults: View {
     @ObservedObject var store: PortStore
@@ -408,10 +428,12 @@ private struct ListenerResults: View {
         )
 
         VStack(spacing: 0) {
-            HStack {
-                Text("项目或来源 · 端口")
-                Spacer()
-                if wide { Text("进程") }
+            HStack(spacing: ListenerColumns.spacing) {
+                Text("项目或来源").frame(maxWidth: .infinity, alignment: .leading)
+                if wide {
+                    Text("进程").frame(width: ListenerColumns.processWidth, alignment: .leading)
+                }
+                Text("端口").frame(width: ListenerColumns.portWidth(wide: wide), alignment: .trailing)
             }
             .font(.caption.weight(.medium)).foregroundStyle(PortTheme.muted)
             .padding(.horizontal, 22).frame(height: 29)
@@ -465,15 +487,13 @@ private struct ListenerSummary: View {
 
     var body: some View {
         let row = group.first
-        HStack(spacing: 9) {
+        let ports = group.portSummary(limit: wide ? 4 : 2)
+        let allPorts = group.ports.map(String.init).joined(separator: "、")
+        HStack(spacing: ListenerColumns.spacing) {
             ListenerIcon(row: row, icon: icon)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(verbatim: group.title).font(.headline)
-                    Text(verbatim: group.portSummary(limit: wide ? 4 : 2))
-                        .font(.system(.callout, design: .monospaced).weight(.semibold))
-                        .foregroundStyle(PortTheme.accent).fixedSize()
-                        .accessibilityLabel("端口 \(group.portSummary(limit: wide ? 4 : 2))")
                     if followedCount > 0 {
                         let allFollowed = followedCount == group.rows.count
                         let label = allFollowed ? "已关注" : "组内 \(followedCount) 条监听已关注"
@@ -494,8 +514,17 @@ private struct ListenerSummary: View {
             if wide {
                 Text(verbatim: Set(group.rows.map(\.processLabel)).sorted().joined(separator: "、"))
                     .font(.callout).foregroundStyle(PortTheme.muted)
-                    .frame(width: 110, alignment: .trailing)
+                    .frame(width: ListenerColumns.processWidth, alignment: .leading)
             }
+            Text(verbatim: ports)
+                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                .minimumScaleFactor(0.88)
+                .foregroundStyle(PortTheme.accent)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(PortTheme.accent.opacity(0.08), in: Capsule())
+                .frame(width: ListenerColumns.portWidth(wide: wide), alignment: .trailing)
+                .accessibilityLabel("端口 \(allPorts)")
+                .help(allPorts)
         }
         .lineLimit(1).truncationMode(.middle)
         .foregroundStyle(PortTheme.ink).contentShape(Rectangle())

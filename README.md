@@ -24,7 +24,7 @@
 ---
 
 <p align="center">
-  <img src="docs/portpeek-demo.gif" alt="Searching for port 3000 in PortPeek on Mac shows that studio/shop is listening" width="760" />
+  <img src="docs/portpeek-demo.gif" alt="Typing 3000 in the Mac window and menu bar preview shows that studio/shop owns the port" width="760" />
   <br />
   <sub>Search <code>3000</code> and immediately see which copy of <code>shop</code> owns it — <code>studio/shop</code>, not <code>agency/shop</code>.</sub>
 </p>

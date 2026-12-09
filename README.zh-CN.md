@@ -24,7 +24,7 @@
 ---
 
 <p align="center">
-  <img src="docs/portpeek-demo.gif" alt="在 Mac 版 PortPeek 中搜索 3000，看到占用该端口的是 studio/shop" width="760" />
+  <img src="docs/portpeek-demo.gif" alt="在 Mac 主窗口和菜单栏弹窗中输入 3000，两处都显示占用该端口的 studio/shop" width="760" />
   <br />
   <sub>输入 <code>3000</code> 即可一眼分清占用端口的是 <code>studio/shop</code>，而不是同样叫 <code>shop</code> 的 <code>agency/shop</code>。</sub>
 </p>

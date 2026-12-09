@@ -288,10 +288,12 @@ final class PortStore: ObservableObject {
         }
     }
 
+    func rows(matching term: String) -> [PortRow] {
+        term.isEmpty ? rows : rows.filter { $0.matches(term) }
+    }
+
     var visibleRows: [PortRow] {
-        let term = searchTerm
-        if !term.isEmpty { return rows.filter { $0.matches(term) } }
-        if scope == .all { return rows }
+        if activeScope == .all { return rows(matching: searchTerm) }
         return rows.filter(scopeIncludes)
     }
 

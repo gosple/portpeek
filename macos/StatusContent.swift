@@ -8,34 +8,26 @@ struct StatusContent: View {
     let openWindow: (PortRow?) -> Void
     let quit: () -> Void
     let openSettings: () -> Void
+    @ViewState private var search = ""
+    @FocusState private var searching: Bool
 
     var body: some View {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = store.rows(matching: term)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .renderingMode(.original)
                     .resizable()
-                    .frame(width: 36, height: 36)
+                    .frame(width: 24, height: 24)
+                    .help("PortPeek")
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: "PortPeek")
-                        .font(.system(size: 15, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    HStack(spacing: 6) {
-                        Text("项目与端口")
-                        if !store.rows.isEmpty {
-                            Text("\(store.rows.count) 条监听").monospacedDigit()
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(PortTheme.muted)
-                }
-                Spacer()
+                PortSearchField(prompt: "搜索端口、项目或进程", text: $search, focus: $searching)
                 RefreshControl(store: store)
                 PortSettingsButton(action: openSettings)
             }
-            .padding(.horizontal, 16)
-            .frame(height: 50)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
 
             GeometryReader { geometry in
                 ScrollView {
@@ -43,28 +35,17 @@ struct StatusContent: View {
                         SnapshotState(store: store)
                             .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if let error = store.errorMessage { StaleNotice(message: error) }
-                            let groups = ListenerGroup.grouped(store.rows)
-                            let followed = groups.filter { $0.rows.contains(where: store.isFollowed) }
-                            let followedIDs = Set(followed.map(\.id))
-                            if store.hasFollows {
-                                if followed.isEmpty && !store.loading && store.errorMessage == nil {
-                                    Text(verbatim: noFollowedPortsMessage)
-                                        .font(.caption).foregroundStyle(PortTheme.muted)
-                                        .padding(10)
-                                } else {
-                                    section("已关注", groups: followed)
-                                }
+                        if let error = store.errorMessage { StaleNotice(message: error) }
+                        if matches.isEmpty {
+                            VStack(spacing: 8) {
+                                Text("没有匹配的监听记录").foregroundStyle(PortTheme.muted)
+                                Button("清空搜索") { search = ""; searching = true }
+                                    .buttonStyle(.borderless)
                             }
-                            ForEach(RowGroup.allCases, id: \.self) { category in
-                                section(category.rawValue, groups: groups.filter {
-                                    $0.first.group == category && !followedIDs.contains($0.id)
-                                })
-                            }
+                            .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                        } else {
+                            sections(for: matches, isSearching: !term.isEmpty)
                         }
-                        .padding(.horizontal, 3)
-                        .padding(.bottom, 6)
                     }
                 }
             }
@@ -76,6 +57,10 @@ struct StatusContent: View {
                     Label("打开主窗口", systemImage: "macwindow")
                 }
                 .foregroundStyle(PortTheme.accent)
+                if !store.rows.isEmpty {
+                    Text(term.isEmpty ? "\(matches.count) 条监听" : "\(matches.count) 条匹配")
+                        .monospacedDigit().font(.caption).foregroundStyle(PortTheme.muted)
+                }
                 Spacer()
                 Button("退出 PortPeek", action: quit)
                     .foregroundStyle(PortTheme.muted)
@@ -88,6 +73,35 @@ struct StatusContent: View {
         .frame(width: Self.size.width, height: Self.size.height)
         .foregroundStyle(PortTheme.ink)
         .background(PortTheme.canvas)
+        .onAppear { searching = true }
+        .onDisappear {
+            search = ""
+            searching = false
+        }
+    }
+
+    private func sections(for rows: [PortRow], isSearching: Bool) -> some View {
+        let groups = ListenerGroup.grouped(rows)
+        let followed = groups.filter { $0.rows.contains(where: store.isFollowed) }
+        let followedIDs = Set(followed.map(\.id))
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            if store.hasFollows {
+                if followed.isEmpty && !isSearching && !store.loading && store.errorMessage == nil {
+                    Text(verbatim: noFollowedPortsMessage)
+                        .font(.caption).foregroundStyle(PortTheme.muted)
+                        .padding(10)
+                } else {
+                    section("已关注", groups: followed)
+                }
+            }
+            ForEach(RowGroup.allCases, id: \.self) { category in
+                section(category.rawValue, groups: groups.filter {
+                    $0.first.group == category && !followedIDs.contains($0.id)
+                })
+            }
+        }
+        .padding(.horizontal, 3)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -139,9 +153,11 @@ private struct PreviewPortRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(verbatim: group.portSummary(limit: 2))
-                        .font(.system(.body, design: .monospaced).weight(.semibold))
-                        .lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: group.portSummary(limit: 2)).fixedSize()
+                        Text(verbatim: group.portSummary(limit: 1)).lineLimit(1)
+                    }
+                    .font(.system(.body, design: .monospaced).weight(.semibold))
                     if group.rows.count > 1 {
                         Text("\(group.rows.count) 条监听")
                             .font(.caption)
@@ -153,7 +169,7 @@ private struct PreviewPortRow: View {
                             .lineLimit(1)
                     }
                 }
-                .frame(width: group.ports.count > 1 ? 132 : 66, alignment: .trailing)
+                .frame(width: 112, alignment: .trailing)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(PortTheme.muted)
