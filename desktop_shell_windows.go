@@ -1,0 +1,437 @@
+//go:build windows && portpeek_gui
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unsafe"
+
+	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
+)
+
+const (
+	desktopClass = "PortPeek.Desktop.Window"
+	wmPortTray   = win.WM_APP + 11
+	wmPortResult = win.WM_APP + 12
+	wmPortShow   = win.WM_APP + 13
+	menuShow     = 1
+	menuRefresh  = 2
+	menuExit     = 3
+	menuFirstRow = 20
+	maxTrayRows  = 10
+	trayRetry    = 1
+)
+
+var (
+	desktopUser32  = windows.NewLazySystemDLL("user32.dll")
+	desktopAppend  = desktopUser32.NewProc("AppendMenuW")
+	desktopEndMenu = desktopUser32.NewProc("EndMenu")
+	desktopAllowFG = desktopUser32.NewProc("AllowSetForegroundWindow")
+	desktopCopy    = windows.NewLazySystemDLL("kernel32.dll").NewProc("RtlMoveMemory")
+)
+
+func desktopText(s string) *uint16 {
+	ptr, _ := windows.UTF16PtrFromString(s)
+	return ptr
+}
+
+type desktopResult struct {
+	rows []snapshotRow
+	err  error
+}
+
+// The message thread owns all of this state. The query worker only sends a
+// result to the buffered channel and wakes the window owning it.
+type desktopShell struct {
+	hwnd           win.HWND
+	icon           win.HICON
+	view           *desktopView
+	taskbarCreated uint32
+	trayAdded      bool
+	trayV4         bool
+	tracking       bool
+	previewOpen    bool
+	redrawMenu     bool
+	closing        bool
+	busy           bool
+	lastRead       time.Time
+	lastErr        error
+	rows           []snapshotRow
+	results        chan desktopResult
+	ctx            context.Context
+	cancel         context.CancelFunc
+	worker         sync.WaitGroup
+	load           func(context.Context) ([]snapshotRow, error)
+}
+
+func main() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := runDesktop(loadDesktopSnapshot); err != nil {
+		win.MessageBox(0, desktopText(err.Error()), desktopText("PortPeek"), win.MB_ICONERROR|win.MB_OK)
+	}
+}
+
+func runDesktop(load func(context.Context) ([]snapshotRow, error)) error {
+	return runDesktopInstance(desktopClass, load)
+}
+
+func runDesktopInstance(className string, load func(context.Context) ([]snapshotRow, error)) error {
+	mutex, err := windows.CreateMutex(nil, false, desktopText(`Local\`+className+".Instance"))
+	if mutex != 0 {
+		defer windows.CloseHandle(mutex)
+	}
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		// A second double-click can arrive before the first window was created.
+		for i := 0; i < 50; i++ {
+			if existing := win.FindWindow(desktopText(className), nil); existing != 0 {
+				var pid uint32
+				win.GetWindowThreadProcessId(existing, &pid)
+				desktopAllowFG.Call(uintptr(pid))
+				win.PostMessage(existing, wmPortShow, 0, 0)
+				return nil
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		return errors.New("PortPeek 已在启动，请稍后从任务栏或托盘打开。")
+	}
+	if err != nil {
+		return fmt.Errorf("无法初始化 PortPeek（%w）。", err)
+	}
+	s := &desktopShell{results: make(chan desktopResult, 1), load: load}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	defer func() {
+		s.cancel()
+		s.worker.Wait() // Let CommandContext stop and reap PowerShell before exiting.
+	}()
+	instance := win.GetModuleHandle(nil)
+	s.icon = win.LoadIcon(instance, win.MAKEINTRESOURCE(1))
+	if s.icon == 0 {
+		s.icon = win.LoadIcon(0, win.MAKEINTRESOURCE(win.IDI_APPLICATION))
+	}
+	class := win.WNDCLASSEX{
+		LpfnWndProc: windows.NewCallback(s.windowProc), HInstance: instance,
+		HIcon: s.icon, HIconSm: s.icon, HCursor: win.LoadCursor(0, win.MAKEINTRESOURCE(win.IDC_ARROW)),
+		HbrBackground: win.COLOR_BTNFACE + 1, LpszClassName: desktopText(className),
+	}
+	class.CbSize = uint32(unsafe.Sizeof(class))
+	if win.RegisterClassEx(&class) == 0 {
+		return errors.New("无法注册 PortPeek 窗口。")
+	}
+	s.taskbarCreated = win.RegisterWindowMessage(desktopText("TaskbarCreated"))
+	s.hwnd = win.CreateWindowEx(win.WS_EX_APPWINDOW, class.LpszClassName, desktopText("PortPeek"),
+		win.WS_OVERLAPPEDWINDOW|win.WS_CLIPCHILDREN, win.CW_USEDEFAULT, win.CW_USEDEFAULT,
+		900, 600, 0, 0, instance, nil)
+	if s.hwnd == 0 {
+		return errors.New("无法创建 PortPeek 窗口。")
+	}
+	defer func() {
+		if !s.closing {
+			win.DestroyWindow(s.hwnd)
+		}
+	}()
+	s.view, err = newDesktopView(s.hwnd)
+	if err != nil {
+		win.DestroyWindow(s.hwnd)
+		return err
+	}
+	dpi := int32(win.GetDpiForWindow(s.hwnd))
+	if dpi > 96 {
+		win.SetWindowPos(s.hwnd, 0, 0, 0, 900*dpi/96, 600*dpi/96, win.SWP_NOMOVE|win.SWP_NOZORDER)
+	}
+	s.view.resize()
+	s.addTray()
+	s.show("")
+	var msg win.MSG
+	for {
+		switch win.GetMessage(&msg, 0, 0, 0) {
+		case -1:
+			win.DestroyWindow(s.hwnd)
+			return errors.New("无法继续读取窗口消息。")
+		case 0:
+			return nil
+		}
+		if !win.IsDialogMessage(s.hwnd, &msg) {
+			win.TranslateMessage(&msg)
+			win.DispatchMessage(&msg)
+		}
+	}
+}
+
+func (s *desktopShell) trayData() win.NOTIFYICONDATA {
+	n := win.NOTIFYICONDATA{HWnd: s.hwnd, UID: 1, HIcon: s.icon, UCallbackMessage: wmPortTray,
+		UFlags: win.NIF_MESSAGE | win.NIF_ICON | win.NIF_TIP | win.NIF_SHOWTIP}
+	n.CbSize = uint32(unsafe.Sizeof(n))
+	copy(n.SzTip[:], windows.StringToUTF16("PortPeek"))
+	return n
+}
+
+func (s *desktopShell) addTray() {
+	n := s.trayData()
+	s.trayAdded = win.Shell_NotifyIcon(win.NIM_ADD, &n) || win.Shell_NotifyIcon(win.NIM_MODIFY, &n)
+	if s.trayAdded {
+		n.UVersion = win.NOTIFYICON_VERSION_4
+		s.trayV4 = win.Shell_NotifyIcon(win.NIM_SETVERSION, &n)
+		win.KillTimer(s.hwnd, trayRetry)
+	} else {
+		// Explorer may still be starting. Keep a way back into the app.
+		win.ShowWindow(s.hwnd, win.SW_SHOW)
+		win.SetTimer(s.hwnd, trayRetry, 3000, 0)
+	}
+}
+
+func (s *desktopShell) show(id string) {
+	if win.IsIconic(s.hwnd) {
+		win.ShowWindow(s.hwnd, win.SW_RESTORE)
+	} else {
+		win.ShowWindow(s.hwnd, win.SW_SHOW)
+	}
+	win.SetForegroundWindow(s.hwnd)
+	if s.view != nil {
+		if id != "" {
+			s.view.selectID(id)
+		} else {
+			s.refresh()
+		}
+	}
+}
+
+func (s *desktopShell) refresh() {
+	if s.busy || s.closing || s.view == nil {
+		return
+	}
+	s.busy = true
+	s.view.setSnapshot(s.rows, s.lastErr, true)
+	hwnd := s.hwnd
+	s.worker.Add(1)
+	go func() {
+		defer s.worker.Done()
+		rows, err := s.load(s.ctx)
+		select {
+		case <-s.ctx.Done():
+		case s.results <- desktopResult{rows: rows, err: err}:
+			win.PostMessage(hwnd, wmPortResult, 0, 0)
+		}
+	}()
+}
+
+func (s *desktopShell) snapshotReady() {
+	select {
+	case result := <-s.results:
+		s.busy, s.lastErr = false, result.err
+		if result.err == nil {
+			s.rows, s.lastRead = result.rows, time.Now()
+		}
+		s.view.setSnapshot(s.rows, s.lastErr, false)
+		if s.previewOpen {
+			// TrackPopupMenu runs a nested message loop. Reopen the menu at the
+			// same point with fresh rows instead of making the user click twice.
+			s.redrawMenu = true
+			desktopEndMenu.Call()
+		}
+	default:
+	}
+}
+
+func (s *desktopShell) windowProc(hwnd win.HWND, message uint32, wParam, lParam uintptr) uintptr {
+	if s.taskbarCreated != 0 && message == s.taskbarCreated && s.view != nil {
+		s.addTray()
+		return 0
+	}
+	switch message {
+	case win.WM_SIZE:
+		if s.view != nil {
+			s.view.resize()
+		}
+	case win.WM_DPICHANGED:
+		// LPARAM has both integer and pointer interpretations. Copy the
+		// native structure only for the messages that are documented to carry it.
+		var rect win.RECT
+		desktopCopy.Call(uintptr(unsafe.Pointer(&rect)), lParam, unsafe.Sizeof(rect))
+		win.SetWindowPos(hwnd, 0, rect.Left, rect.Top, rect.Right-rect.Left, rect.Bottom-rect.Top,
+			win.SWP_NOZORDER|win.SWP_NOACTIVATE)
+		if s.view != nil {
+			s.view.resize()
+		}
+	case win.WM_GETMINMAXINFO:
+		dpi := max(96, int32(win.GetDpiForWindow(hwnd)))
+		minSize := win.POINT{X: 540 * dpi / 96, Y: 380 * dpi / 96}
+		desktopCopy.Call(lParam+unsafe.Offsetof(win.MINMAXINFO{}.PtMinTrackSize),
+			uintptr(unsafe.Pointer(&minSize)), unsafe.Sizeof(minSize))
+	case win.WM_COMMAND:
+		if uint16(wParam) == 1001 && uint16(wParam>>16) == win.BN_CLICKED {
+			s.refresh()
+		} else if s.view != nil {
+			s.view.command(wParam, lParam)
+		}
+	case win.WM_NOTIFY:
+		if s.view != nil {
+			s.view.notify(lParam)
+		}
+	case wmPortShow:
+		s.show("")
+	case wmPortResult:
+		if s.view != nil && !s.closing {
+			s.snapshotReady()
+		}
+	case wmPortTray:
+		event := uint16(lParam)
+		var point win.POINT
+		if s.trayV4 {
+			point = win.POINT{X: int32(int16(wParam)), Y: int32(int16(wParam >> 16))}
+		} else {
+			win.GetCursorPos(&point)
+		}
+		switch {
+		case event == win.NIN_SELECT || event == win.NIN_KEYSELECT || !s.trayV4 && event == win.WM_LBUTTONUP:
+			s.trayMenu(point, true)
+		case event == win.WM_CONTEXTMENU || !s.trayV4 && event == win.WM_RBUTTONUP:
+			s.trayMenu(point, false)
+		}
+	case win.WM_TIMER:
+		if wParam == trayRetry && !s.trayAdded && !s.closing {
+			s.addTray()
+		}
+	case win.WM_CLOSE:
+		if s.trayAdded {
+			win.ShowWindow(hwnd, win.SW_HIDE)
+		} else {
+			win.DestroyWindow(hwnd)
+		}
+	case win.WM_DESTROY:
+		s.closing = true
+		s.cancel()
+		if s.trayAdded {
+			n := s.trayData()
+			win.Shell_NotifyIcon(win.NIM_DELETE, &n)
+		}
+		if s.view != nil {
+			s.view.destroy()
+		}
+		win.PostQuitMessage(0)
+	default:
+		return win.DefWindowProc(hwnd, message, wParam, lParam)
+	}
+	return 0
+}
+
+func appendDesktopItem(menu win.HMENU, id uintptr, label string, flags uintptr) {
+	// Ampersands in project paths are text, not Windows menu accelerators.
+	p := desktopText(strings.ReplaceAll(label, "&", "&&"))
+	desktopAppend.Call(uintptr(menu), flags, id, uintptr(unsafe.Pointer(p)))
+}
+
+func trayPreview(rows []snapshotRow) []snapshotRow {
+	if len(rows) <= maxTrayRows {
+		return rows
+	}
+	// Keep the snapshot's port order within each group. Entries with a known
+	// project path stay visible even when system ports fill the first screen.
+	preview := make([]snapshotRow, 0, maxTrayRows)
+	for _, knownPath := range []bool{true, false} {
+		for _, row := range rows {
+			if filepath.IsAbs(row.ProjectHint) == knownPath {
+				preview = append(preview, row)
+				if len(preview) == maxTrayRows {
+					return preview
+				}
+			}
+		}
+	}
+	return preview
+}
+
+func trayHint(hint string) string {
+	runes := []rune(hint)
+	if len(runes) <= 72 {
+		return hint
+	}
+	// Keep both the drive/share and the final directories for same-name projects.
+	return string(runes[:14]) + "…" + string(runes[len(runes)-50:])
+}
+
+func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
+	if s.tracking || s.closing {
+		return
+	}
+	s.tracking, s.previewOpen = true, preview
+	defer func() { s.tracking, s.previewOpen = false, false }()
+	if preview {
+		s.refresh()
+	}
+	for {
+		s.redrawMenu = false
+		menu := win.CreatePopupMenu()
+		if menu == 0 {
+			s.show("")
+			return
+		}
+		var rows []snapshotRow
+		if preview {
+			rows = trayPreview(s.rows)
+			status := "TCP 监听"
+			if !s.lastRead.IsZero() {
+				status += fmt.Sprintf(" · %d 条 · %s", len(s.rows), s.lastRead.Format("15:04:05"))
+			}
+			switch {
+			case s.busy:
+				status += " · 正在刷新…"
+			case s.lastErr != nil:
+				status += " · 读取失败"
+				if !s.lastRead.IsZero() {
+					status += "，显示上次结果"
+				}
+			case len(rows) == 0:
+				status += " · 未发现可见记录"
+			}
+			appendDesktopItem(menu, 0, status, win.MF_GRAYED)
+			for i, row := range rows {
+				endpoint := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
+				appendDesktopItem(menu, menuFirstRow+uintptr(i), endpoint+"    "+trayHint(row.ProjectHint), 0)
+			}
+			appendDesktopItem(menu, 0, "", win.MF_SEPARATOR)
+		}
+		appendDesktopItem(menu, menuShow, "打开完整端口列表", 0)
+		if !preview {
+			appendDesktopItem(menu, menuRefresh, "刷新托盘列表", 0)
+		}
+		appendDesktopItem(menu, menuExit, "退出 PortPeek", 0)
+		win.SetForegroundWindow(s.hwnd)
+		cmd := int(win.TrackPopupMenuEx(menu, win.TPM_RETURNCMD|win.TPM_NONOTIFY|win.TPM_RIGHTBUTTON,
+			point.X, point.Y, s.hwnd, nil))
+		win.DestroyMenu(menu)
+		win.PostMessage(s.hwnd, win.WM_NULL, 0, 0)
+		if s.closing {
+			return
+		}
+		if cmd == 0 && s.redrawMenu {
+			continue
+		}
+		switch {
+		case cmd == menuExit:
+			win.DestroyWindow(s.hwnd)
+		case cmd == menuShow:
+			s.show("")
+		case cmd == menuRefresh:
+			preview, s.previewOpen = true, true
+			s.refresh()
+			continue
+		case cmd >= menuFirstRow && cmd-menuFirstRow < len(rows):
+			s.show(rows[cmd-menuFirstRow].ID)
+		case cmd == 0:
+			n := s.trayData()
+			win.Shell_NotifyIcon(win.NIM_SETFOCUS, &n)
+		}
+		return
+	}
+}

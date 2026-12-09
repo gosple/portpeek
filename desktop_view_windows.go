@@ -1,0 +1,299 @@
+//go:build windows && portpeek_gui
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"unsafe"
+
+	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
+)
+
+const (
+	viewRefreshID = 1001 + iota
+	viewSearchID
+	viewListID
+	viewDetailID
+	viewStatusID
+)
+
+// Use a native call whose pointer argument remains live until SendMessageW
+// returns. The control copies the supplied strings synchronously.
+var viewSendMessage = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW")
+
+func viewSendData(hwnd win.HWND, message uint32, w uintptr, data unsafe.Pointer) uintptr {
+	result, _, _ := viewSendMessage.Call(uintptr(hwnd), uintptr(message), w, uintptr(data))
+	return result
+}
+
+func viewUTF16(s string) *uint16 {
+	text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(s, "\x00", "�"))
+	return text
+}
+
+func viewSetText(hwnd win.HWND, text string) {
+	viewSendData(hwnd, win.WM_SETTEXT, 0, unsafe.Pointer(viewUTF16(text)))
+}
+
+func viewGetText(hwnd win.HWND) string {
+	n := win.SendMessage(hwnd, win.WM_GETTEXTLENGTH, 0, 0)
+	buf := make([]uint16, n+1)
+	viewSendData(hwnd, win.WM_GETTEXT, uintptr(len(buf)), unsafe.Pointer(&buf[0]))
+	return windows.UTF16ToString(buf)
+}
+
+type desktopView struct {
+	parent, status, search, refresh, list, detail win.HWND
+	font                                          win.HFONT
+	dpi                                           int32
+	rows                                          []snapshotRow
+	visible                                       []int // displayed index -> snapshot index
+	selected                                      string
+	loading, updating                             bool
+	err                                           error
+}
+
+func newDesktopView(hwnd win.HWND) (*desktopView, error) {
+	common := win.INITCOMMONCONTROLSEX{DwICC: win.ICC_LISTVIEW_CLASSES}
+	common.DwSize = uint32(unsafe.Sizeof(common))
+	if !win.InitCommonControlsEx(&common) {
+		return nil, errors.New("无法初始化 Windows 列表控件")
+	}
+
+	v := &desktopView{parent: hwnd}
+	instance := win.GetModuleHandle(nil)
+	create := func(class, text string, style, extended uint32, id int) win.HWND {
+		return win.CreateWindowEx(extended, viewUTF16(class), viewUTF16(text), win.WS_CHILD|win.WS_VISIBLE|style,
+			0, 0, 0, 0, hwnd, win.HMENU(id), instance, nil)
+	}
+	v.search = create("EDIT", "", win.WS_TABSTOP|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewSearchID)
+	v.refresh = create("BUTTON", "刷新", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewRefreshID)
+	v.status = create("STATIC", "", win.SS_NOPREFIX|win.SS_CENTERIMAGE, 0, viewStatusID)
+	v.list = create("SysListView32", "TCP 监听", win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS,
+		win.WS_EX_CLIENTEDGE, viewListID)
+	v.detail = create("EDIT", "", win.WS_TABSTOP|win.ES_MULTILINE|win.ES_READONLY|win.ES_AUTOVSCROLL|win.WS_VSCROLL,
+		win.WS_EX_CLIENTEDGE, viewDetailID)
+	if v.search == 0 || v.refresh == 0 || v.status == 0 || v.list == 0 || v.detail == 0 {
+		return nil, errors.New("无法创建端口列表窗口控件")
+	}
+	win.SendMessage(v.search, win.EM_SETLIMITTEXT, 1024, 0)
+	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16("搜索端口、地址、进程或项目目录")))
+	win.SetWindowTheme(v.list, viewUTF16("Explorer"), nil)
+	win.SendMessage(v.list, win.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, win.LVS_EX_FULLROWSELECT|win.LVS_EX_DOUBLEBUFFER|win.LVS_EX_LABELTIP)
+	for i, title := range []string{"端口", "监听地址", "进程 / PID", "项目目录线索"} {
+		column := win.LVCOLUMN{Mask: win.LVCF_TEXT | win.LVCF_WIDTH | win.LVCF_SUBITEM, Cx: 120, ISubItem: int32(i), PszText: viewUTF16(title)}
+		if int32(viewSendData(v.list, win.LVM_INSERTCOLUMN, uintptr(i), unsafe.Pointer(&column))) == -1 {
+			return nil, errors.New("无法创建端口列表的列")
+		}
+	}
+	v.resize()
+	return v, nil
+}
+
+func (v *desktopView) updateFont(dpi int32) {
+	if dpi == v.dpi {
+		return
+	}
+	v.dpi = dpi
+	lf := win.LOGFONT{LfHeight: -(14*dpi + 48) / 96, LfWeight: win.FW_NORMAL, LfCharSet: win.DEFAULT_CHARSET}
+	copy(lf.LfFaceName[:], []uint16{'S', 'e', 'g', 'o', 'e', ' ', 'U', 'I'})
+	font := win.CreateFontIndirect(&lf)
+	if font == 0 {
+		return
+	}
+	for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail} {
+		win.SendMessage(child, win.WM_SETFONT, uintptr(font), 1)
+	}
+	if v.font != 0 {
+		win.DeleteObject(win.HGDIOBJ(v.font))
+	}
+	v.font = font
+}
+
+func (v *desktopView) destroy() {
+	if v.font != 0 {
+		stock := win.GetStockObject(win.DEFAULT_GUI_FONT)
+		for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail} {
+			win.SendMessage(child, win.WM_SETFONT, uintptr(stock), 0)
+		}
+		win.DeleteObject(win.HGDIOBJ(v.font))
+		v.font = 0
+	}
+}
+
+func (v *desktopView) resize() {
+	var rect win.RECT
+	if !win.GetClientRect(v.parent, &rect) || rect.Right <= 0 || rect.Bottom <= 0 {
+		return
+	}
+	dpi := int32(win.GetDpiForWindow(v.parent))
+	if dpi == 0 {
+		dpi = 96
+	}
+	v.updateFont(dpi)
+	dp := func(n int32) int32 { return (n*dpi + 48) / 96 }
+	pad, gap, toolbar := dp(14), dp(8), dp(30)
+	width := max(1, rect.Right-2*pad)
+	button := dp(74)
+	win.MoveWindow(v.search, pad, pad, max(1, width-button-gap), toolbar, true)
+	win.MoveWindow(v.refresh, rect.Right-pad-button, pad, button, toolbar, true)
+	statusTop := pad + toolbar + gap
+	win.MoveWindow(v.status, pad, statusTop, width, dp(23), true)
+	tableTop := statusTop + dp(23) + dp(4)
+	detailHeight := min(dp(145), max(dp(72), (rect.Bottom-tableTop)/3))
+	tableHeight := max(1, rect.Bottom-tableTop-gap-detailHeight-pad)
+	win.MoveWindow(v.list, pad, tableTop, width, tableHeight, true)
+	win.MoveWindow(v.detail, pad, tableTop+tableHeight+gap, width, detailHeight, true)
+	portWidth := dp(70)
+	addrWidth := max(dp(92), min(dp(194), width/5))
+	processWidth := max(dp(115), min(dp(194), width/5))
+	pathWidth := max(dp(160), width-portWidth-addrWidth-processWidth-dp(21))
+	for i, w := range []int32{portWidth, addrWidth, processWidth, pathWidth} {
+		win.SendMessage(v.list, win.LVM_SETCOLUMNWIDTH, uintptr(i), uintptr(w))
+	}
+}
+
+func viewOwner(row snapshotRow) string {
+	name := row.Name
+	if name == "" {
+		name = "进程名未知"
+	}
+	pid := "未知"
+	if row.PID >= 0 {
+		pid = strconv.Itoa(row.PID)
+	}
+	return name + " / " + pid
+}
+
+func (v *desktopView) setSnapshot(rows []snapshotRow, err error, loading bool) {
+	v.err, v.loading = err, loading
+	win.EnableWindow(v.refresh, !loading)
+	if err == nil && !loading {
+		v.rows = rows
+		v.rebuild(v.selected)
+		return
+	}
+	v.updateStatus()
+	v.updateDetail(true)
+}
+
+func (v *desktopView) updateStatus() {
+	var status string
+	switch {
+	case v.loading:
+		status = "正在读取本机 TCP 监听…"
+	case v.err != nil:
+		status = "读取失败。"
+		if len(v.rows) > 0 {
+			status += "列表保留上次查询结果。"
+		}
+		status += " " + v.err.Error()
+	case len(v.rows) == 0:
+		status = "当前用户没有可见的 TCP 监听。"
+	case len(v.visible) != len(v.rows):
+		status = fmt.Sprintf("TCP 监听   匹配 %d 条，共 %d 条", len(v.visible), len(v.rows))
+	default:
+		status = fmt.Sprintf("TCP 监听   共 %d 条", len(v.rows))
+	}
+	viewSetText(v.status, status)
+}
+
+func (v *desktopView) rebuild(preferred string) {
+	term := strings.ToLower(strings.TrimSpace(viewGetText(v.search)))
+	v.updating = true
+	win.SendMessage(v.list, win.WM_SETREDRAW, 0, 0)
+	win.SendMessage(v.list, win.LVM_DELETEALLITEMS, 0, 0)
+	v.visible = v.visible[:0]
+	selected := 0
+	for i, row := range v.rows {
+		columns := []string{strconv.Itoa(row.Port), row.Address, viewOwner(row), row.ProjectHint}
+		if term != "" && !strings.Contains(strings.ToLower(strings.Join(columns, " ")), term) {
+			continue
+		}
+		idx := len(v.visible)
+		item := win.LVITEM{Mask: win.LVIF_TEXT, IItem: int32(idx), PszText: viewUTF16(columns[0])}
+		if int32(viewSendData(v.list, win.LVM_INSERTITEM, 0, unsafe.Pointer(&item))) == -1 {
+			continue
+		}
+		for col := 1; col < len(columns); col++ {
+			item.ISubItem = int32(col)
+			item.PszText = viewUTF16(columns[col])
+			viewSendData(v.list, win.LVM_SETITEMTEXT, uintptr(idx), unsafe.Pointer(&item))
+		}
+		v.visible = append(v.visible, i)
+		if row.ID == preferred {
+			selected = idx
+		}
+	}
+	if len(v.visible) > 0 {
+		v.selectIndex(selected)
+	}
+	v.updating = false
+	win.SendMessage(v.list, win.WM_SETREDRAW, 1, 0)
+	win.InvalidateRect(v.list, nil, true)
+	v.updateStatus()
+	v.updateDetail(true)
+}
+
+func (v *desktopView) selectIndex(i int) {
+	state := win.LVITEM{StateMask: win.LVIS_SELECTED | win.LVIS_FOCUSED, State: win.LVIS_SELECTED | win.LVIS_FOCUSED}
+	viewSendData(v.list, win.LVM_SETITEMSTATE, uintptr(i), unsafe.Pointer(&state))
+	win.SendMessage(v.list, win.LVM_ENSUREVISIBLE, uintptr(i), 0)
+}
+
+func (v *desktopView) selectID(id string) {
+	for i, index := range v.visible {
+		if v.rows[index].ID == id {
+			v.selectIndex(i)
+			return
+		}
+	}
+	// A tray selection may refer to a row hidden by the current search.
+	for _, row := range v.rows {
+		if row.ID == id {
+			v.updating = true
+			viewSetText(v.search, "")
+			v.updating = false
+			v.rebuild(id)
+			return
+		}
+	}
+}
+
+func (v *desktopView) command(wParam, lParam uintptr) {
+	if !v.updating && uint16(wParam) == viewSearchID && uint16(wParam>>16) == win.EN_CHANGE && win.HWND(lParam) == v.search {
+		v.rebuild(v.selected)
+	}
+}
+
+func (v *desktopView) notify(_ uintptr) {
+	if !v.updating {
+		v.updateDetail(false)
+	}
+}
+
+func (v *desktopView) updateDetail(force bool) {
+	i := int32(win.SendMessage(v.list, win.LVM_GETNEXTITEM, ^uintptr(0), win.LVNI_SELECTED))
+	text, id := "", ""
+	if i >= 0 && int(i) < len(v.visible) {
+		row := v.rows[v.visible[i]]
+		id = row.ID
+		if !force && id == v.selected {
+			return
+		}
+		endpoint := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
+		text = endpoint + "    " + viewOwner(row) + "\r\n" + strings.Join(row.Evidence, "\r\n")
+	} else if !force && v.selected == "" {
+		return
+	}
+	if v.err != nil {
+		text = "读取监听列表失败。" + v.err.Error() + "\r\n" + text
+	}
+	v.selected = id
+	viewSetText(v.detail, text)
+}

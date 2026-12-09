@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/shirou/gopsutil/v4/process"
+)
+
+func query(port int) ([]listener, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	started := time.Now()
+	cmd := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-V", "-a",
+		"-i"+lsofSelector(port), "-sTCP:LISTEN", "-F0pcftn")
+	cmd.Env = append(os.Environ(), "LC_ALL=en_US.UTF-8")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, errors.New("等待系统命令 lsof 超时。")
+	}
+	if err != nil {
+		var status *exec.ExitError
+		if !errors.As(err, &status) {
+			return nil, fmt.Errorf("无法运行系统命令 lsof（%w）。", err)
+		}
+		return nil, lsofExitError(status.ExitCode(), port, string(output), stderr.String())
+	}
+
+	rows, err := parseLsofListeners(string(output), port)
+	if err != nil {
+		return nil, err
+	}
+	// lsof groups all descriptors of each process into one record set.
+	for i := range rows {
+		if i > 0 && rows[i-1].pid == rows[i].pid {
+			rows[i].cwd, rows[i].denied = rows[i-1].cwd, rows[i-1].denied
+			continue
+		}
+		rows[i].cwd, rows[i].denied = darwinCwd(rows[i].pid, started)
+	}
+	return rows, nil
+}
+
+func lsofSelector(port int) string {
+	if port == 0 {
+		return "TCP"
+	}
+	return "TCP:" + strconv.Itoa(port)
+}
+
+func lsofExitError(code, port int, output, stderr string) error {
+	// lsof uses exit status 1 both for read failures and for no matches.
+	detail := strings.TrimSpace(stderr)
+	if code == 1 && detail == "" {
+		missing := "lsof: Internet address not located: " + lsofSelector(port)
+		onlyNoMatch := true
+		for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+			if line != missing && line != "lsof: TCP state not located: LISTEN" {
+				onlyNoMatch = false
+				break
+			}
+		}
+		if onlyNoMatch {
+			return nil
+		}
+	}
+	if detail == "" {
+		detail = fmt.Sprintf("退出码 %d", code)
+	}
+	lower := strings.ToLower(detail)
+	if strings.Contains(lower, "permission denied") || strings.Contains(lower, "operation not permitted") {
+		return fmt.Errorf("系统拒绝了 lsof 查询所需的访问（%s）。", detail)
+	}
+	return fmt.Errorf("系统命令 lsof 未能完成查询（%s）。", detail)
+}
+
+func parseLsofListeners(output string, port int) ([]listener, error) {
+	var rows []listener
+	proc := listener{pid: -1}
+	invalid := errors.New("lsof 返回了无法识别的监听记录。")
+	for _, record := range strings.Split(output, "\x00\n") {
+		if record == "" {
+			continue
+		}
+		fields := make(map[byte]string)
+		for _, field := range strings.Split(record, "\x00") {
+			if len(field) > 0 {
+				fields[field[0]] = field[1:]
+			}
+		}
+		if value, ok := fields['p']; ok {
+			id, err := strconv.ParseInt(value, 10, 32)
+			if err != nil || id <= 0 {
+				return nil, invalid
+			}
+			proc.pid = int(id)
+			proc.name = fields['c']
+			switch proc.name {
+			case "docker-proxy", "com.docker.backend", "com.docker.vpnkit", "vpnkit", "gvproxy", "OrbStack Helper":
+				proc.forwarder = true
+			default:
+				proc.forwarder = false
+			}
+			continue
+		}
+		endpoint := fields['n']
+		sep := strings.LastIndexByte(endpoint, ':')
+		if proc.pid < 0 || fields['f'] == "" || sep <= 0 {
+			return nil, invalid
+		}
+		number, err := strconv.ParseUint(endpoint[sep+1:], 10, 16)
+		if err != nil || number == 0 || (port != 0 && int(number) != port) {
+			return nil, invalid
+		}
+		address := endpoint[:sep]
+		if address == "*" {
+			switch fields['t'] {
+			case "IPv4":
+				address = "0.0.0.0"
+			case "IPv6":
+				address = "::"
+			}
+		} else {
+			address = strings.TrimSuffix(strings.TrimPrefix(address, "["), "]")
+		}
+		proc.address, proc.port = address, int(number)
+		rows = append(rows, proc)
+	}
+	if len(rows) == 0 {
+		return nil, invalid
+	}
+	return rows, nil
+}
+
+func darwinCwd(pid int, listedAfter time.Time) (string, bool) {
+	p := &process.Process{Pid: int32(pid)}
+	cwd, err := p.Cwd()
+	if err != nil {
+		return "", errors.Is(err, process.ErrorNotPermitted) || errors.Is(err, os.ErrPermission)
+	}
+	// A recycled PID could otherwise attribute a listener to a different project.
+	created, err := p.CreateTime()
+	if err != nil || created >= listedAfter.UnixMilli() || !filepath.IsAbs(cwd) {
+		return "", false
+	}
+	return cwd, false
+}

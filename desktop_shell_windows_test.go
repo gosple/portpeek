@@ -1,0 +1,197 @@
+//go:build windows && portpeek_gui
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
+)
+
+func TestTrayPreview(t *testing.T) {
+	rows := make([]snapshotRow, 12)
+	for i := range rows {
+		rows[i] = snapshotRow{ID: strconv.Itoa(i), ProjectHint: "未取得目录"}
+	}
+	rows[2].ProjectHint = `C:\work\甲\shop`
+	rows[11].ProjectHint = `\\server\work\乙\shop`
+	got := trayPreview(rows)
+	want := []string{"2", "11", "0", "1", "3", "4", "5", "6", "7", "8"}
+	if len(got) != len(want) {
+		t.Fatalf("preview length = %d", len(got))
+	}
+	for i := range got {
+		if got[i].ID != want[i] {
+			t.Errorf("menu row %d maps to %s, want %s", i, got[i].ID, want[i])
+		}
+	}
+	if short := trayPreview(rows[:5]); short[0].ID != "0" || short[2].ID != "2" {
+		t.Error("a short preview must preserve the original order")
+	}
+	for i, row := range rows {
+		if row.ID != strconv.Itoa(i) {
+			t.Fatal("tray changed the original snapshot order")
+		}
+	}
+	long := `C:\` + strings.Repeat(`很长的上级目录\`, 15) + `甲\shop`
+	if hint := trayHint(long); !strings.HasPrefix(hint, `C:\`) || !strings.HasSuffix(hint, `甲\shop`) || len([]rune(hint)) > 72 {
+		t.Errorf("long project hint = %q", hint)
+	}
+}
+
+// Only the test executable can start this isolated real window with known
+// records. A UI driver may target the supplied class without touching a user's
+// running PortPeek instance. Release builds always use the system collector.
+func TestDesktopFixtureProcess(t *testing.T) {
+	className := os.Getenv("PORTPEEK_GUI_TEST_CLASS")
+	if !strings.HasPrefix(className, "PortPeek.Test.") {
+		t.Skip("requires an isolated test window class")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := runDesktopInstance(className, desktopFixtureRows); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func desktopFixtureRows(context.Context) ([]snapshotRow, error) {
+	return []snapshotRow{
+		{ID: "a", Address: "127.0.0.1", Port: 3000, PID: 500, Name: "node.exe", ProjectHint: `C:\work\甲\shop`, Evidence: []string{`启动脚本 C:\work\甲\shop\server.js`}},
+		{ID: "b", Address: "::1", Port: 3001, PID: 501, Name: "node.exe", ProjectHint: `D:\work\乙\shop`, Evidence: []string{`启动脚本 D:\work\乙\shop\server.js`}},
+	}, nil
+}
+
+// Run on an interactive desktop, optionally under Wine. All input below
+// targets our own isolated window or its menu; never move the machine's mouse.
+func TestDesktopWindowAndTray(t *testing.T) {
+	if os.Getenv("PORTPEEK_GUI_INTERACTIVE_TEST") != "1" {
+		t.Skip("requires a Windows desktop and notification area")
+	}
+	className := fmt.Sprintf("PortPeek.Test.%d.%d", os.Getpid(), time.Now().UnixNano())
+	finished := make(chan struct{})
+	var loopErr error
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		loopErr = runDesktopInstance(className, desktopFixtureRows)
+		close(finished)
+	}()
+	var hwnd win.HWND
+	var threadID uint32
+	t.Cleanup(func() {
+		select {
+		case <-finished:
+		default:
+			if threadID != 0 {
+				win.PostMessage(hwnd, win.WM_CANCELMODE, 0, 0)
+				desktopUser32.NewProc("PostThreadMessageW").Call(uintptr(threadID), win.WM_QUIT, 0, 0)
+			}
+			select {
+			case <-finished:
+			case <-time.After(3 * time.Second):
+				t.Error("desktop message loop did not exit")
+				return
+			}
+		}
+		if loopErr != nil {
+			t.Error(loopErr)
+		}
+	})
+	wait := func(step string, f func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+			if f() {
+				t.Log(step)
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatal("timed out: " + step)
+	}
+	wait("shown window contains both records", func() bool {
+		hwnd = win.FindWindow(desktopText(className), nil)
+		if hwnd == 0 {
+			return false
+		}
+		threadID = win.GetWindowThreadProcessId(hwnd, nil)
+		list := win.GetDlgItem(hwnd, viewListID)
+		const lvmGetItemCount = win.LVM_FIRST + 4
+		return win.IsWindowVisible(hwnd) && list != 0 && win.SendMessage(list, lvmGetItemCount, 0, 0) == 2
+	})
+	win.PostMessage(hwnd, win.WM_CLOSE, 0, 0)
+	wait("close hides window in tray", func() bool { return win.GetWindowThreadProcessId(hwnd, nil) == threadID && !win.IsWindowVisible(hwnd) })
+	if err := runDesktopInstance(className, desktopFixtureRows); err != nil {
+		t.Fatal(err)
+	}
+	wait("second launch restores existing window", func() bool { return win.IsWindowVisible(hwnd) })
+	win.PostMessage(hwnd, win.WM_CLOSE, 0, 0)
+	wait("hidden before tray activation", func() bool { return win.GetWindowThreadProcessId(hwnd, nil) == threadID && !win.IsWindowVisible(hwnd) })
+
+	point := uintptr(120 | 120<<16)
+	win.PostMessage(hwnd, wmPortTray, point, 1<<16|win.NIN_SELECT)
+	var popup win.HWND
+	wait("left-click menu shows both same-name project paths", func() bool {
+		var menu win.HMENU
+		popup, menu = desktopTestPopup(threadID)
+		if menu == 0 || strings.Contains(desktopTestMenuText(menu, 0), "正在刷新") {
+			return false
+		}
+		first, second := desktopTestMenuText(menu, 1), desktopTestMenuText(menu, 2)
+		return strings.Contains(first, "127.0.0.1:3000") && strings.Contains(first, `C:\work\甲\shop`) &&
+			strings.Contains(second, "[::1]:3001") && strings.Contains(second, `D:\work\乙\shop`)
+	})
+	// From the bottom, go past "open full list" to select the second row.
+	for _, key := range []uintptr{win.VK_END, win.VK_UP, win.VK_UP, win.VK_RETURN} {
+		win.PostMessage(popup, win.WM_KEYDOWN, key, 1)
+	}
+	wait("selecting row opens the matching full path", func() bool {
+		return win.IsWindowVisible(hwnd) && strings.Contains(viewGetText(win.GetDlgItem(hwnd, viewDetailID)), `D:\work\乙\shop\server.js`)
+	})
+	win.PostMessage(hwnd, wmPortTray, point, 1<<16|win.WM_CONTEXTMENU)
+	wait("right-click menu offers refresh and exit", func() bool {
+		var menu win.HMENU
+		popup, menu = desktopTestPopup(threadID)
+		return menu != 0 && win.GetMenuItemID(menu, 1) == menuRefresh && win.GetMenuItemID(menu, 2) == menuExit
+	})
+	win.PostMessage(popup, win.WM_KEYDOWN, win.VK_END, 1)
+	win.PostMessage(popup, win.WM_KEYDOWN, win.VK_RETURN, 1)
+	select {
+	case <-finished:
+		t.Log("exit menu item terminated the message loop")
+	case <-time.After(5 * time.Second):
+		t.Fatal("exit menu item did not close the application")
+	}
+}
+
+func desktopTestPopup(threadID uint32) (win.HWND, win.HMENU) {
+	find := desktopUser32.NewProc("FindWindowExW")
+	var previous uintptr
+	for {
+		h, _, _ := find.Call(0, previous, uintptr(unsafe.Pointer(desktopText("#32768"))), 0)
+		if h == 0 {
+			return 0, 0
+		}
+		previous = h
+		hwnd := win.HWND(h)
+		if win.GetWindowThreadProcessId(hwnd, nil) == threadID && win.IsWindowVisible(hwnd) {
+			const mnGetHMenu = 0x01E1
+			return hwnd, win.HMENU(win.SendMessage(hwnd, mnGetHMenu, 0, 0))
+		}
+	}
+}
+
+func desktopTestMenuText(menu win.HMENU, position int) string {
+	var buf [256]uint16
+	desktopUser32.NewProc("GetMenuStringW").Call(uintptr(menu), uintptr(position),
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), win.MF_BYPOSITION)
+	return windows.UTF16ToString(buf[:])
+}
