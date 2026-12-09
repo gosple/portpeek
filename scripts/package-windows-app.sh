@@ -37,8 +37,8 @@ for GOARCH in amd64 arm64; do
     go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -H=windowsgui' -o "$bundle/PortPeek.exe" .
     write_notices "$bundle/PortPeek.exe" "$version" "$stage" > "$bundle/THIRD-PARTY-NOTICES.txt"
     cp "$root/README.md" "$root/README.zh-CN.md" "$root/LICENSE" "$bundle/"
-    cp "$root/docs/portpeek-demo.gif" "$root/docs/icon.png" "$root/docs/guide.md" "$root/docs/guide.zh-CN.md" "$bundle/docs/"
-    (cd "$bundle" && zip -q -X "$stage/release/$name" PortPeek.exe README.md README.zh-CN.md LICENSE docs/portpeek-demo.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md THIRD-PARTY-NOTICES.txt)
+    cp "$root/docs/portpeek-demo.gif" "$root/docs/portpeek-demo.zh-CN.gif" "$root/docs/icon.png" "$root/docs/guide.md" "$root/docs/guide.zh-CN.md" "$bundle/docs/"
+    (cd "$bundle" && zip -q -X "$stage/release/$name" PortPeek.exe README.md README.zh-CN.md LICENSE docs/portpeek-demo.gif docs/portpeek-demo.zh-CN.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md THIRD-PARTY-NOTICES.txt)
 done
 for archive in "$stage/release"/*.zip; do
     if [[ -d "$dist/${archive##*/}" ]]; then

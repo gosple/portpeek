@@ -32,7 +32,7 @@
 2. 解压后将 **PortPeek.app** 拖入「应用程序」并双击打开。
 3. 启动后，屏幕顶部菜单栏会显示一个单色图标，两侧括号围着一个冒号。
 
-应用包内含查询工具，原生支持 Apple 芯片和 Intel Mac，系统要求 **macOS 13 或更高版本**。
+应用包内含查询工具，原生支持 Apple 芯片和 Intel Mac，系统要求 **macOS 13 或更高版本**。要查看已安装的版本，点主窗口或菜单栏预览中的齿轮，设置窗口底部会显示版本号。
 
 ### 功能与交互
 
@@ -51,7 +51,7 @@
 ### 安装与运行
 
 1. 从 [GitHub Releases](https://github.com/gosple/portpeek/releases) 下载对应架构的压缩包：普通 64 位 Intel / AMD 电脑选 `PortPeek_<version>_windows_desktop_amd64.zip`，Windows ARM 电脑选 `PortPeek_<version>_windows_desktop_arm64.zip`。
-2. 解压到任意目录后双击 **PortPeek.exe**。
+2. 解压到任意目录后双击 **PortPeek.exe**。主窗口标题栏会显示版本号。
 3. 主窗口按行显示项目或来源及对应端口，选中一行可核对监听地址、进程和 PID。
 
 ### 功能与交互

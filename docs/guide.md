@@ -32,7 +32,7 @@ Pin the ports and folders you work with every day so they stay at the top of you
 2. Extract the archive, drag **PortPeek.app** into **Applications**, and double-click to launch.
 3. A monochrome icon with a colon between two brackets appears in the macOS menu bar.
 
-The app bundle includes the query helper and runs natively on Apple silicon and Intel Macs with **macOS 13 or later**.
+The app bundle includes the query helper and runs natively on Apple silicon and Intel Macs with **macOS 13 or later**. To check your installed version, click the gear in the main window or menu bar preview. The version appears at the bottom of settings.
 
 ### Features & Controls
 
@@ -52,6 +52,7 @@ The app bundle includes the query helper and runs natively on Apple silicon and 
 
 1. Download `PortPeek_<version>_windows_desktop_amd64.zip` (64-bit Intel/AMD) or `PortPeek_<version>_windows_desktop_arm64.zip` (Windows ARM) from [GitHub Releases](https://github.com/gosple/portpeek/releases).
 2. Extract the ZIP into a folder and double-click **PortPeek.exe**.
+   The main window title bar shows the installed version.
 3. The main window lists each project or source alongside its ports; select a row to check the listening address, process, and PID.
 
 ### Features & Controls

@@ -72,6 +72,11 @@ struct AppearanceSettingsView: View {
                 .font(.callout).foregroundStyle(PortTheme.muted)
             Divider()
             Toggle("Show in Dock", isOn: $showInDock)
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Divider()
+                Text("Version \(version)")
+                    .font(.callout).foregroundStyle(PortTheme.muted)
+            }
         }
         .padding(20).frame(width: 400)
         .foregroundStyle(PortTheme.ink).background(PortTheme.canvas)

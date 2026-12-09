@@ -36,9 +36,9 @@ for GOOS in darwin linux windows; do
         echo "正在打包 $platform/$GOARCH"
         go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$bundle/$program" .
         cp README.md README.zh-CN.md LICENSE "$bundle/"
-        cp docs/portpeek-demo.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md "$bundle/docs/"
+        cp docs/portpeek-demo.gif docs/portpeek-demo.zh-CN.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md "$bundle/docs/"
         write_notices "$bundle/$program" "$version" "$stage" > "$bundle/THIRD-PARTY-NOTICES.txt"
-        files=("$program" README.md README.zh-CN.md LICENSE docs/portpeek-demo.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md THIRD-PARTY-NOTICES.txt)
+        files=("$program" README.md README.zh-CN.md LICENSE docs/portpeek-demo.gif docs/portpeek-demo.zh-CN.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md THIRD-PARTY-NOTICES.txt)
         if [[ $GOOS == windows ]]; then
             (cd "$bundle" && zip -q -X "$release/$name.zip" "${files[@]}")
         else

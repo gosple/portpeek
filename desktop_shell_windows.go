@@ -137,7 +137,7 @@ func runDesktopInstance(className string, load func(context.Context) ([]snapshot
 		return errors.New(tr("Could not register the PortPeek window.", "无法注册 PortPeek 窗口。"))
 	}
 	s.taskbarCreated = win.RegisterWindowMessage(desktopText("TaskbarCreated"))
-	s.hwnd = win.CreateWindowEx(win.WS_EX_APPWINDOW, class.LpszClassName, desktopText("PortPeek"),
+	s.hwnd = win.CreateWindowEx(win.WS_EX_APPWINDOW, class.LpszClassName, desktopText("PortPeek "+strings.TrimSpace(version)),
 		win.WS_OVERLAPPEDWINDOW|win.WS_CLIPCHILDREN, win.CW_USEDEFAULT, win.CW_USEDEFAULT,
 		900, 600, 0, 0, instance, nil)
 	if s.hwnd == 0 {

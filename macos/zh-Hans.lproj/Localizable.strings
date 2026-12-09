@@ -84,6 +84,7 @@
 "Unknown process" = "进程名未知";
 "Unknown" = "未知";
 "Used in the main window and menu bar preview." = "主窗口和菜单栏预览共用这个设置。";
+"Version %@" = "版本 %@";
 "Window" = "窗口";
 "Working directory" = "工作目录";
 "directory %@" = "目录 %@";
