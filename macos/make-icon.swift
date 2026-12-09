@@ -1,86 +1,70 @@
-import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// Render the open P and its probe tip directly at every size, including tray icons.
-let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-
-func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> CGColor {
-    CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+// The 16, 32 and 1024px PNGs are direct exports of assets/portpeek.svg.
+// Use rsvg-convert -w SIZE -h SIZE assets/portpeek.svg -o OUTPUT to refresh them.
+func readPNG(_ path: String, size: Int) throws -> (data: Data, source: CGImageSource) {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          CGImageSourceGetType(source) as String? == UTType.png.identifier,
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          properties[kCGImagePropertyPixelWidth] as? Int == size,
+          properties[kCGImagePropertyPixelHeight] as? Int == size
+    else { throw CocoaError(.fileReadCorruptFile) }
+    return (data, source)
 }
 
-func roundedRect(_ rect: CGRect, radius: CGFloat) -> CGPath {
-    CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-}
-
-func gradient(_ context: CGContext, in path: CGPath, from start: CGPoint, to end: CGPoint,
-              colors: [CGColor]) {
-    context.saveGState()
-    context.addPath(path)
-    context.clip()
-    let ramp = CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: nil)!
-    context.drawLinearGradient(ramp, start: start, end: end,
-                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-    context.restoreGState()
-}
-
-func icon(_ size: Int, to url: URL) throws {
-    let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
-                            bytesPerRow: size * 4, space: colorSpace,
-                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    let scale = CGFloat(size) / 1024
-    context.scaleBy(x: scale, y: scale)
-
-    let inset: CGFloat = size <= 32 ? 32 : 84
-    let tile = roundedRect(CGRect(x: inset, y: inset, width: 1024 - 2 * inset, height: 1024 - 2 * inset), radius: 196)
-    gradient(context, in: tile, from: CGPoint(x: 240, y: 905), to: CGPoint(x: 780, y: 124),
-             colors: [color(1.0, 0.78, 0.28), color(1.0, 0.52, 0.18)])
-    let probe = CGMutablePath()
-    probe.move(to: CGPoint(x: 346, y: 277))
-    probe.addLine(to: CGPoint(x: 346, y: 736))
-    probe.addLine(to: CGPoint(x: 566, y: 736))
-    probe.addCurve(to: CGPoint(x: 700, y: 613), control1: CGPoint(x: 656, y: 736), control2: CGPoint(x: 700, y: 683))
-    probe.addCurve(to: CGPoint(x: 565, y: 494), control1: CGPoint(x: 700, y: 539), control2: CGPoint(x: 646, y: 494))
-    probe.addLine(to: CGPoint(x: 522, y: 494))
-    let ink = color(0.15, 0.10, 0.075)
-    context.setStrokeColor(ink)
-    context.setLineWidth(size <= 24 ? 91 : 86)
-    context.setLineCap(.round)
-    context.setLineJoin(.round)
-    context.addPath(probe)
-    context.strokePath()
-    context.setFillColor(ink)
-    context.fillEllipse(in: CGRect(x: 486, y: 430, width: 128, height: 128))
-
-    guard let image = context.makeImage(),
-          let target = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+func iconPNG(_ source: CGImageSource, size: Int) throws -> Data {
+    // At tray sizes a second sampling pass softens the two one-pixel dots.
+    if size == 16 || size == 32 {
+        return try readPNG("assets/portpeek-\(size).png", size: size).data
+    }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: size,
+    ]
+    let data = NSMutableData()
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+          image.width == size, image.height == size,
+          let target = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
     else { throw CocoaError(.fileWriteUnknown) }
     CGImageDestinationAddImage(target, image, nil)
     guard CGImageDestinationFinalize(target) else { throw CocoaError(.fileWriteUnknown) }
+    return data as Data
 }
 
-let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-for points in [16, 32, 128, 256, 512] {
-    for density in 1...2 {
-        let suffix = density == 2 ? "@2x" : ""
-        let name = "icon_\(points)x\(points)\(suffix).png"
-        try icon(points * density, to: directory.appendingPathComponent(name))
+@main
+enum IconGenerator {
+    static func main() throws {
+        let args = CommandLine.arguments
+        guard (2...3).contains(args.count) else {
+            FileHandle.standardError.write(Data("Usage (from repository root): make-icon <iconset-directory> [windows.ico]\n".utf8))
+            exit(2)
+        }
+        let master = try readPNG("docs/icon.png", size: 1024)
+
+        let directory = URL(fileURLWithPath: args[1], isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for points in [16, 32, 128, 256, 512] {
+            for density in 1...2 {
+                let size = points * density
+                let suffix = density == 2 ? "@2x" : ""
+                let name = "icon_\(points)x\(points)\(suffix).png"
+                let png = try size == 1024 ? master.data : iconPNG(master.source, size: size)
+                try png.write(to: directory.appendingPathComponent(name), options: .atomic)
+            }
+        }
+        if args.count == 3 {
+            try windowsIcon(from: master.source, to: URL(fileURLWithPath: args[2]))
+        }
     }
 }
 
-// Optional second output keeps the Windows resource in sync with the Dock icon.
-// Vista and later accept PNG entries inside ICO; dimensions of 256 are encoded as 0.
-if CommandLine.arguments.count == 3 {
+// Vista and later accept PNG entries inside ICO; the directory encodes 256 as 0.
+func windowsIcon(from source: CGImageSource, to output: URL) throws {
     let sizes = [16, 20, 24, 32, 48, 64, 128, 256]
-    var images = [Data]()
-    for size in sizes {
-        let url = directory.appendingPathComponent("tray-\(size).png")
-        try icon(size, to: url)
-        images.append(try Data(contentsOf: url))
-        try FileManager.default.removeItem(at: url)
-    }
+    let images = try sizes.map { try iconPNG(source, size: $0) }
     var ico = Data()
     func appendLE<T: FixedWidthInteger>(_ value: T) {
         var little = value.littleEndian
@@ -100,5 +84,5 @@ if CommandLine.arguments.count == 3 {
         offset += image.count
     }
     for image in images { ico.append(image) }
-    try ico.write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
+    try ico.write(to: output, options: .atomic)
 }

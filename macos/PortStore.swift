@@ -1,4 +1,6 @@
+import AppKit
 import Combine
+import Darwin
 import Foundation
 
 struct PortRow: Identifiable, Decodable {
@@ -12,6 +14,14 @@ struct PortRow: Identifiable, Decodable {
     let projectLabel: String
     let projectHint: String
     let evidence: [String]
+    let applicationPath: String?
+
+    var iconPath: String? {
+        // Older helpers only included the bundle path for application rows.
+        guard let path = applicationPath ?? (projectKind == "application" ? projectPath : nil),
+              path.hasPrefix("/"), (path as NSString).pathExtension.lowercased() == "app" else { return nil }
+        return path
+    }
 
     var displayOrder: Int {
         switch projectKind {
@@ -19,44 +29,317 @@ struct PortRow: Identifiable, Decodable {
         case "script": return 1
         case "directory": return 2
         case "application": return 3
+        case "executable" where group == .applications: return 3
         default: return 4
         }
     }
 }
 
+struct ListenerGroup: Identifiable {
+    enum ID: Hashable {
+        case directory(String)
+        case directoryBundle(directory: String, bundle: String)
+        case directoryProcess(directory: String, pid: Int)
+        case bundle(kind: String, path: String)
+        case process(group: RowGroup, pid: Int)
+        case listener(String)
+
+        init(_ row: PortRow) {
+            let bundle = row.iconPath
+            if row.group == .projects {
+                if let path = row.projectPath, path.hasPrefix("/"), path != "/" {
+                    if row.projectKind == "project" {
+                        self = .directory(path)
+                        return
+                    }
+                    // A workspace or a working directory can be shared by unrelated programs.
+                    if let bundle {
+                        self = .directoryBundle(directory: path, bundle: bundle)
+                        return
+                    }
+                    if row.pid > 0 {
+                        self = .directoryProcess(directory: path, pid: row.pid)
+                        return
+                    }
+                }
+            } else if let bundle {
+                self = .bundle(kind: row.group == .applications ? "application" : row.projectKind, path: bundle)
+                return
+            }
+            self = row.pid > 0 ? .process(group: row.group, pid: row.pid) : .listener(row.id)
+        }
+    }
+
+    let id: ID
+    private(set) var rows: [PortRow]
+    var first: PortRow { rows[0] }
+
+    var ports: [Int] {
+        var seen = Set<Int>()
+        return rows.compactMap { seen.insert($0.port).inserted ? $0.port : nil }
+    }
+
+    func portSummary(limit: Int) -> String {
+        let ports = ports
+        let shown = ports.prefix(limit).map(String.init).joined(separator: "、")
+        return ports.count > limit ? "\(shown) +\(ports.count - limit)" : shown
+    }
+
+    var title: String {
+        if first.group == .applications, first.projectKind == "executable",
+           let application = rows.first(where: { $0.projectKind == "application" }) {
+            return application.title
+        }
+        if rows.count > 1, first.group == .processes, case let .bundle(_, path) = id {
+            return (path as NSString).lastPathComponent
+        }
+        return first.title
+    }
+
+    var location: String {
+        if rows.count > 1, first.group == .processes, first.projectKind != "forwarder",
+           case let .bundle(_, path) = id {
+            return (path as NSString).abbreviatingWithTildeInPath
+        }
+        return first.location
+    }
+
+    static func grouped(_ rows: [PortRow]) -> [ListenerGroup] {
+        var groups = [ListenerGroup]()
+        var indices = [ID: Int]()
+        for row in rows {
+            let id = ID(row)
+            if let index = indices[id] {
+                groups[index].rows.append(row)
+            } else {
+                indices[id] = groups.count
+                groups.append(ListenerGroup(id: id, rows: [row]))
+            }
+        }
+        return groups
+    }
+}
+
+// Comparing directory identities also handles case-sensitive volumes and symlink aliases.
+private struct DirectoryIdentity: Hashable {
+    let device: dev_t
+    let inode: ino_t
+
+    init?(_ path: String) {
+        var info = stat()
+        guard fstatat(AT_FDCWD, path, &info, 0) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+    }
+}
+
+private struct ProjectDirectory {
+    let identity: DirectoryIdentity
+    let ancestors: Set<DirectoryIdentity>
+}
+
+private func projectDirectories(for rows: [PortRow]) -> [String: ProjectDirectory] {
+    var result: [String: ProjectDirectory] = [:]
+    var cache: [String: ProjectDirectory] = [:]
+    func directory(_ path: String) -> ProjectDirectory? {
+        if let known = cache[path] { return known }
+        guard let identity = DirectoryIdentity(path) else { return nil }
+        let parent = (path as NSString).deletingLastPathComponent
+        var ancestors: Set<DirectoryIdentity> = []
+        if parent != path, let parentDirectory = directory(parent) {
+            ancestors = parentDirectory.ancestors
+            ancestors.insert(parentDirectory.identity)
+        }
+        let location = ProjectDirectory(identity: identity, ancestors: ancestors)
+        cache[path] = location
+        return location
+    }
+    let paths = Set(rows.lazy.filter { $0.group == .projects }.compactMap(\.projectPath))
+    for path in paths where path.hasPrefix("/") {
+        let url = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+        result[path] = directory(url.path)
+    }
+    return result
+}
+
+enum ListScope: Hashable {
+    case all
+    case followed
+    case group(RowGroup)
+}
+
+struct RowFollowTarget {
+    let url: URL
+    let directlyFollowedPath: String?
+    let hasFollowedParent: Bool
+}
+
 @MainActor
 final class PortStore: ObservableObject {
     @Published private(set) var rows: [PortRow] = []
+    @Published private(set) var followedDirectories: [String]
+    @Published private(set) var followedPorts: Set<Int>
+    @Published private var icons: [String: NSImage] = [:]
     @Published var selectedID: String?
     @Published var search = "" { didSet { selectVisibleRow() } }
-    @Published var group: RowGroup? { didSet { selectVisibleRow() } }
+    @Published var scope: ListScope = .all { didSet { selectVisibleRow() } }
     @Published private(set) var loading = false
     @Published private(set) var errorMessage: String?
 
     private let helperURL: URL
+    private let defaults: UserDefaults
+    private static let directoriesKey = "followedDirectories"
+    private static let portsKey = "followedPorts"
+    private var directoryIDs: [String: DirectoryIdentity] = [:]
+    private var directoriesByPath: [String: ProjectDirectory] = [:]
+    private var followedDirectoryRowIDs: Set<String> = []
     private var active: Process?
     private var deadline: Task<Void, Never>?
+    private var iconTask: Task<Void, Never>?
 
-    init(helperURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/portpeek")) {
+    init(helperURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/portpeek"),
+         defaults: UserDefaults = .standard) {
         self.helperURL = helperURL
+        self.defaults = defaults
+        self.followedDirectories = defaults.stringArray(forKey: Self.directoriesKey) ?? []
+        let savedPorts = defaults.array(forKey: Self.portsKey) ?? []
+        self.followedPorts = Set(savedPorts.compactMap { $0 as? Int }.filter { (1...65535).contains($0) })
+    }
+
+    var hasFollows: Bool { !followedDirectories.isEmpty || !followedPorts.isEmpty }
+
+    nonisolated static func validPort(_ text: String) -> Int? {
+        let digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              let port = UInt16(digits), port > 0 else { return nil }
+        return Int(port)
+    }
+
+    func setPort(_ port: Int, followed: Bool) {
+        guard (1...65535).contains(port), followedPorts.contains(port) != followed else { return }
+        if followed { followedPorts.insert(port) }
+        else { followedPorts.remove(port) }
+        defaults.set(followedPorts.sorted(), forKey: Self.portsKey)
+        applyRows(rows)
+    }
+
+    func addFollowedDirectory(_ url: URL) {
+        guard url.isFileURL else { return }
+        let path = url.standardizedFileURL.path
+        guard !followedDirectories.contains(path), let id = DirectoryIdentity(path) else { return }
+        for existing in followedDirectories where (directoryIDs[existing] ?? DirectoryIdentity(existing)) == id { return }
+        directoryIDs[path] = id
+        followedDirectories.append(path)
+        persistFollowedDirectories()
+    }
+
+    func removeFollowedDirectory(_ path: String) {
+        guard followedDirectories.contains(path) else { return }
+        directoryIDs.removeValue(forKey: path)
+        followedDirectories.removeAll { $0 == path }
+        persistFollowedDirectories()
+    }
+
+    private func persistFollowedDirectories() {
+        defaults.set(followedDirectories, forKey: Self.directoriesKey)
+        applyRows(rows)
+    }
+
+    func isFollowed(_ row: PortRow) -> Bool {
+        followedPorts.contains(row.port) || followedDirectoryRowIDs.contains(row.id)
+    }
+
+    func followTarget(for row: PortRow) -> RowFollowTarget? {
+        guard row.group == .projects, let path = row.projectPath, path != "/",
+              let directory = directoriesByPath[path] else { return nil }
+        let direct = followedDirectories.first { directoryIDs[$0] == directory.identity }
+        let parent = directoryIDs.values.contains(where: directory.ancestors.contains)
+        return RowFollowTarget(url: URL(fileURLWithPath: path, isDirectory: true),
+                               directlyFollowedPath: direct, hasFollowedParent: parent)
+    }
+
+    private func applyRows(_ snapshot: [PortRow]) {
+        let previousGroup = rows.first { $0.id == selectedID }.map { ListenerGroup.ID($0) }
+        let watched = Set(directoryIDs.values)
+        followedDirectoryRowIDs = Set(snapshot.compactMap { row in
+            guard row.group == .projects, let path = row.projectPath, let directory = directoriesByPath[path],
+                  watched.contains(directory.identity) || !directory.ancestors.isDisjoint(with: watched) else { return nil }
+            return row.id
+        })
+        rows = snapshot.sorted { a, b in
+            let aFollowed = isFollowed(a), bFollowed = isFollowed(b)
+            if aFollowed != bFollowed { return aFollowed }
+            return (a.displayOrder, a.port, a.address, a.pid, a.id) < (b.displayOrder, b.port, b.address, b.pid, b.id)
+        }
+        selectVisibleRow(preferredGroup: previousGroup)
+    }
+
+    private var searchTerm: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var activeScope: ListScope { searchTerm.isEmpty ? scope : .all }
+
+    private func scopeIncludes(_ row: PortRow) -> Bool {
+        switch scope {
+        case .all: return true
+        case .followed: return isFollowed(row)
+        case .group(let group): return row.group == group
+        }
     }
 
     var visibleRows: [PortRow] {
-        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return rows.filter { (group == nil || $0.group == group) && $0.matches(term) }
+        let term = searchTerm
+        if !term.isEmpty { return rows.filter { $0.matches(term) } }
+        if scope == .all { return rows }
+        return rows.filter(scopeIncludes)
     }
 
-    private func selectVisibleRow() {
+    private func selectVisibleRow(preferredGroup: ListenerGroup.ID? = nil) {
         let visible = visibleRows
         if !visible.contains(where: { $0.id == selectedID }) {
-            selectedID = visible.first?.id
+            let sibling = preferredGroup.flatMap { id in visible.first { ListenerGroup.ID($0) == id } }
+            selectedID = sibling?.id ?? visible.first?.id
         }
     }
 
     func showInWindow(_ row: PortRow) {
-        if let group, group != row.group { self.group = nil }
-        if !row.matches(search.trimmingCharacters(in: .whitespacesAndNewlines)) { search = "" }
+        let groupID = ListenerGroup.ID(row)
+        let hidesGroupMembers = scope == .followed && rows.contains {
+            !isFollowed($0) && ListenerGroup.ID($0) == groupID
+        }
+        if !scopeIncludes(row) || hidesGroupMembers { scope = .all }
+        // The menu bar opens the whole group, even when only one endpoint matched a search.
+        if !search.isEmpty { search = "" }
         selectedID = row.id
+    }
+
+    func icon(for row: PortRow) -> NSImage? {
+        row.iconPath.flatMap { icons[$0] }
+    }
+
+    private func refreshIcons(for rows: [PortRow]) {
+        iconTask?.cancel()
+        let paths = Set(rows.compactMap(\.iconPath))
+        // Publish listeners immediately. Finder may take longer to read a bundle on another volume.
+        iconTask = Task.detached(priority: .utility) { [weak self] in
+            var result: [String: NSImage] = [:]
+            for path in paths {
+                guard !Task.isCancelled else { return }
+                guard path.hasPrefix("/") else { continue }
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                guard url.pathExtension.lowercased() == "app",
+                      let info = try? url.resourceValues(forKeys: [.isApplicationKey, .isDirectoryKey]),
+                      info.isApplication == true, info.isDirectory == true else { continue }
+                result[path] = NSWorkspace.shared.icon(forFile: path)
+            }
+            await self?.applyIcons(result)
+        }
+    }
+
+    private func applyIcons(_ result: [String: NSImage]) {
+        guard !Task.isCancelled else { return }
+        icons = result
     }
 
     // Both windows share a single snapshot, including the last good one
@@ -85,15 +368,15 @@ final class PortStore: ObservableObject {
             self.shutdown()
             self.errorMessage = "等待端口查询超时，可以再刷新一次。"
         }
+        let watchedPaths = followedDirectories
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Drain while the child runs, even for snapshots larger than the pipe buffer.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             child.waitUntilExit()
             let snapshot = child.terminationStatus == 0
-                ? try? JSONDecoder().decode([PortRow].self, from: data).sorted {
-                    ($0.displayOrder, $0.port, $0.address, $0.pid, $0.id)
-                        < ($1.displayOrder, $1.port, $1.address, $1.pid, $1.id)
-                } : nil
+                ? try? JSONDecoder().decode([PortRow].self, from: data) : nil
+            let directories = projectDirectories(for: snapshot ?? [])
+            let watchedIDs = watchedPaths.map { DirectoryIdentity($0) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.active === child else { return }
                 self.active = nil
@@ -101,8 +384,12 @@ final class PortStore: ObservableObject {
                 self.deadline?.cancel()
                 self.deadline = nil
                 if let snapshot {
-                    self.rows = snapshot
-                    self.selectVisibleRow()
+                    self.directoriesByPath = directories
+                    for (path, identity) in zip(watchedPaths, watchedIDs) where self.followedDirectories.contains(path) {
+                        self.directoryIDs[path] = identity
+                    }
+                    self.applyRows(snapshot)
+                    self.refreshIcons(for: snapshot)
                 } else if child.terminationStatus == 0 {
                     self.errorMessage = "无法识别查询程序返回的监听列表。"
                 } else {
@@ -116,6 +403,7 @@ final class PortStore: ObservableObject {
     }
 
     func shutdown() {
+        iconTask?.cancel()
         deadline?.cancel()
         deadline = nil
         if let active, active.isRunning { active.terminate() }

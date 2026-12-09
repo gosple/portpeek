@@ -23,6 +23,7 @@ const (
 	viewStatusID
 	viewPathID
 	viewCopyID
+	viewWatchID
 )
 
 // Use a native call whose pointer argument remains live until SendMessageW
@@ -52,7 +53,11 @@ func viewGetText(hwnd win.HWND) string {
 
 type desktopView struct {
 	parent, status, search, refresh, list, detail win.HWND
-	pathLabel, path, copyPath                     win.HWND
+	pathLabel, path, copyPath, watchButton        win.HWND
+	watchKey                                      string
+	watched                                       []string
+	watchErr                                      error
+	watchedCount                                  int
 	font                                          win.HFONT
 	dpi                                           int32
 	rows                                          []snapshotRow
@@ -62,14 +67,15 @@ type desktopView struct {
 	err                                           error
 }
 
-func newDesktopView(hwnd win.HWND) (*desktopView, error) {
+func newDesktopView(hwnd win.HWND, watchKey string) (*desktopView, error) {
 	common := win.INITCOMMONCONTROLSEX{DwICC: win.ICC_LISTVIEW_CLASSES}
 	common.DwSize = uint32(unsafe.Sizeof(common))
 	if !win.InitCommonControlsEx(&common) {
 		return nil, errors.New("无法初始化 Windows 列表控件")
 	}
 
-	v := &desktopView{parent: hwnd}
+	dirs, watchErr := readWatchedDirectories(watchKey)
+	v := &desktopView{parent: hwnd, watchKey: watchKey, watched: dirs, watchErr: watchErr}
 	instance := win.GetModuleHandle(nil)
 	create := func(class, text string, style, extended uint32, id int) win.HWND {
 		return win.CreateWindowEx(extended, viewUTF16(class), viewUTF16(text), win.WS_CHILD|win.WS_VISIBLE|style,
@@ -77,8 +83,9 @@ func newDesktopView(hwnd win.HWND) (*desktopView, error) {
 	}
 	v.search = create("EDIT", "", win.WS_TABSTOP|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewSearchID)
 	v.refresh = create("BUTTON", "刷新", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewRefreshID)
+	v.watchButton = create("BUTTON", "", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewWatchID)
 	v.status = create("STATIC", "", win.SS_NOPREFIX|win.SS_CENTERIMAGE, 0, viewStatusID)
-	v.list = create("SysListView32", "TCP 监听", win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS,
+	v.list = create("SysListView32", "项目与端口", win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS,
 		win.WS_EX_CLIENTEDGE, viewListID)
 	v.pathLabel = create("STATIC", "完整路径", win.SS_CENTERIMAGE, 0, 0)
 	v.path = create("EDIT", "", win.WS_TABSTOP|win.ES_READONLY|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewPathID)
@@ -86,15 +93,16 @@ func newDesktopView(hwnd win.HWND) (*desktopView, error) {
 	v.detail = create("EDIT", "", win.WS_TABSTOP|win.ES_MULTILINE|win.ES_READONLY|win.ES_AUTOVSCROLL|win.WS_VSCROLL,
 		win.WS_EX_CLIENTEDGE, viewDetailID)
 	if v.search == 0 || v.refresh == 0 || v.status == 0 || v.list == 0 || v.detail == 0 ||
-		v.pathLabel == 0 || v.path == 0 || v.copyPath == 0 {
+		v.pathLabel == 0 || v.path == 0 || v.copyPath == 0 || v.watchButton == 0 {
 		return nil, errors.New("无法创建端口列表窗口控件")
 	}
+	v.updateWatchButton()
 	win.EnableWindow(v.copyPath, false)
 	win.SendMessage(v.search, win.EM_SETLIMITTEXT, 1024, 0)
-	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16("搜索端口、地址、进程或项目目录")))
+	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16("搜索所有项目、端口、地址或进程")))
 	win.SetWindowTheme(v.list, viewUTF16("Explorer"), nil)
 	win.SendMessage(v.list, win.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, win.LVS_EX_FULLROWSELECT|win.LVS_EX_DOUBLEBUFFER|win.LVS_EX_LABELTIP)
-	for i, title := range []string{"端口", "监听地址", "进程 / PID", "项目或目录线索"} {
+	for i, title := range []string{"项目或来源", "端口", "监听地址", "进程 / PID"} {
 		column := win.LVCOLUMN{Mask: win.LVCF_TEXT | win.LVCF_WIDTH | win.LVCF_SUBITEM, Cx: 120, ISubItem: int32(i), PszText: viewUTF16(title)}
 		if int32(viewSendData(v.list, win.LVM_INSERTCOLUMN, uintptr(i), unsafe.Pointer(&column))) == -1 {
 			return nil, errors.New("无法创建端口列表的列")
@@ -115,7 +123,7 @@ func (v *desktopView) updateFont(dpi int32) {
 	if font == 0 {
 		return
 	}
-	for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath} {
+	for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath, v.watchButton} {
 		win.SendMessage(child, win.WM_SETFONT, uintptr(font), 1)
 	}
 	if v.font != 0 {
@@ -127,7 +135,7 @@ func (v *desktopView) updateFont(dpi int32) {
 func (v *desktopView) destroy() {
 	if v.font != 0 {
 		stock := win.GetStockObject(win.DEFAULT_GUI_FONT)
-		for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath} {
+		for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath, v.watchButton} {
 			win.SendMessage(child, win.WM_SETFONT, uintptr(stock), 0)
 		}
 		win.DeleteObject(win.HGDIOBJ(v.font))
@@ -149,7 +157,9 @@ func (v *desktopView) resize() {
 	pad, gap, toolbar := dp(14), dp(8), dp(30)
 	width := max(1, rect.Right-2*pad)
 	button := dp(74)
-	win.MoveWindow(v.search, pad, pad, max(1, width-button-gap), toolbar, true)
+	watchWidth := dp(120)
+	win.MoveWindow(v.search, pad, pad, max(1, width-button-watchWidth-2*gap), toolbar, true)
+	win.MoveWindow(v.watchButton, rect.Right-pad-button-gap-watchWidth, pad, watchWidth, toolbar, true)
 	win.MoveWindow(v.refresh, rect.Right-pad-button, pad, button, toolbar, true)
 	statusTop := pad + toolbar + gap
 	win.MoveWindow(v.status, pad, statusTop, width, dp(23), true)
@@ -165,9 +175,9 @@ func (v *desktopView) resize() {
 	win.MoveWindow(v.detail, pad, pathTop+toolbar+gap, width, detailHeight, true)
 	portWidth := dp(70)
 	addrWidth := max(dp(92), min(dp(194), width/5))
-	processWidth := max(dp(115), min(dp(194), width/5))
-	pathWidth := max(dp(160), width-portWidth-addrWidth-processWidth-dp(21))
-	for i, w := range []int32{portWidth, addrWidth, processWidth, pathWidth} {
+	pathWidth := max(dp(160), min(dp(320), width*2/5))
+	processWidth := max(dp(115), width-pathWidth-portWidth-addrWidth-dp(21))
+	for i, w := range []int32{pathWidth, portWidth, addrWidth, processWidth} {
 		win.SendMessage(v.list, win.LVM_SETCOLUMNWIDTH, uintptr(i), uintptr(w))
 	}
 }
@@ -243,9 +253,18 @@ func (v *desktopView) updateStatus() {
 	case len(v.rows) == 0:
 		status = "当前用户没有可见的 TCP 监听。"
 	case len(v.visible) != len(v.rows):
-		status = fmt.Sprintf("TCP 监听   匹配 %d 条，共 %d 条", len(v.visible), len(v.rows))
+		status = fmt.Sprintf("项目与端口   匹配 %d 条，共 %d 条", len(v.visible), len(v.rows))
 	default:
-		status = fmt.Sprintf("TCP 监听   共 %d 条", len(v.rows))
+		status = fmt.Sprintf("项目与端口   共 %d 条监听", len(v.rows))
+	}
+	if v.watchErr != nil {
+		status += "   关注目录读取失败。"
+	} else if !v.loading && v.err == nil && len(v.watched) > 0 {
+		if v.watchedCount == 0 {
+			status += "   本次未发现能归到关注目录的监听。"
+		} else {
+			status += fmt.Sprintf("   关注目录下共 %d 条监听", v.watchedCount)
+		}
 	}
 	viewSetText(v.status, status)
 }
@@ -257,24 +276,33 @@ func (v *desktopView) rebuild(preferred string) {
 	win.SendMessage(v.list, win.LVM_DELETEALLITEMS, 0, 0)
 	v.visible = v.visible[:0]
 	selected := 0
-	for i, row := range v.rows {
-		columns := []string{strconv.Itoa(row.Port), row.Address, viewOwner(row), desktopProjectLabel(row)}
-		if term != "" && !strings.Contains(strings.ToLower(strings.Join(columns, " ")+" "+desktopProjectPath(row)), term) {
-			continue
-		}
-		idx := len(v.visible)
-		item := win.LVITEM{Mask: win.LVIF_TEXT, IItem: int32(idx), PszText: viewUTF16(columns[0])}
-		if int32(viewSendData(v.list, win.LVM_INSERTITEM, 0, unsafe.Pointer(&item))) == -1 {
-			continue
-		}
-		for col := 1; col < len(columns); col++ {
-			item.ISubItem = int32(col)
-			item.PszText = viewUTF16(columns[col])
-			viewSendData(v.list, win.LVM_SETITEMTEXT, uintptr(idx), unsafe.Pointer(&item))
-		}
-		v.visible = append(v.visible, i)
-		if row.ID == preferred {
-			selected = idx
+	groups := desktopRowGroups(v.rows, v.watched)
+	v.watchedCount = len(groups[0])
+	for rank, indexes := range groups {
+		for _, i := range indexes {
+			row := v.rows[i]
+			project := desktopSourceLabel(row)
+			if rank == 0 {
+				project = "★ " + project
+			}
+			columns := []string{project, strconv.Itoa(row.Port), row.Address, viewOwner(row)}
+			if term != "" && !strings.Contains(strings.ToLower(strings.Join(columns, " ")+" "+desktopProjectPath(row)), term) {
+				continue
+			}
+			idx := len(v.visible)
+			item := win.LVITEM{Mask: win.LVIF_TEXT, IItem: int32(idx), PszText: viewUTF16(columns[0])}
+			if int32(viewSendData(v.list, win.LVM_INSERTITEM, 0, unsafe.Pointer(&item))) == -1 {
+				continue
+			}
+			for col := 1; col < len(columns); col++ {
+				item.ISubItem = int32(col)
+				item.PszText = viewUTF16(columns[col])
+				viewSendData(v.list, win.LVM_SETITEMTEXT, uintptr(idx), unsafe.Pointer(&item))
+			}
+			v.visible = append(v.visible, i)
+			if row.ID == preferred {
+				selected = idx
+			}
 		}
 	}
 	if len(v.visible) > 0 {
@@ -313,6 +341,10 @@ func (v *desktopView) selectID(id string) {
 }
 
 func (v *desktopView) command(wParam, lParam uintptr) {
+	if uint16(wParam) == viewWatchID && uint16(wParam>>16) == win.BN_CLICKED && win.HWND(lParam) == v.watchButton {
+		v.manageWatchedDirectories()
+		return
+	}
 	if uint16(wParam) == viewCopyID && uint16(wParam>>16) == win.BN_CLICKED && win.HWND(lParam) == v.copyPath {
 		win.SendMessage(v.path, win.EM_SETSEL, 0, ^uintptr(0))
 		win.SendMessage(v.path, win.WM_COPY, 0, 0)
@@ -323,10 +355,23 @@ func (v *desktopView) command(wParam, lParam uintptr) {
 	}
 }
 
-func (v *desktopView) notify(_ uintptr) {
-	if !v.updating {
-		v.updateDetail(false)
+func (v *desktopView) notify(lParam uintptr) uintptr {
+	if v.updating || lParam == 0 {
+		return 0
 	}
+	var header win.NMHDR
+	desktopCopy.Call(uintptr(unsafe.Pointer(&header)), lParam, unsafe.Sizeof(header))
+	if header.HwndFrom == v.list && header.Code == win.NM_RCLICK {
+		var click win.NMITEMACTIVATE
+		desktopCopy.Call(uintptr(unsafe.Pointer(&click)), lParam, unsafe.Sizeof(click))
+		point := click.PtAction
+		if win.ClientToScreen(v.list, &point) {
+			v.showRowWatchMenu(point)
+		}
+		return 1 // Suppress the second, default WM_CONTEXTMENU for this click.
+	}
+	v.updateDetail(false)
+	return 0
 }
 
 func (v *desktopView) updateDetail(force bool) {

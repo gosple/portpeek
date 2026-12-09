@@ -105,7 +105,7 @@ func classifyProject(row listener) projectInfo {
 	case row.script != "":
 		path := display(dir)
 		return projectInfo{"script", dir, path, []string{source, "启动文件所在目录  " + path, "项目根目录和具体子项目未知。"}}
-	case row.appPath != "":
+	case row.appPath != "" && (dir == "" || root):
 		path := display(row.appPath)
 		return projectInfo{"application", row.appPath, path, []string{"Mac 应用  " + path, "依据  系统报告的进程程序位于这个应用包内。源码项目未知。"}}
 	case row.exePath != "" && (dir == "" || root || dir == home):

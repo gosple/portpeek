@@ -17,7 +17,7 @@ release="$stage/release"
 mkdir "$release"
 
 export CGO_ENABLED=0
-export COPYFILE_DISABLE=1 # macOS tar should only archive the three named files.
+export COPYFILE_DISABLE=1 # Avoid macOS metadata files in the archive.
 host_os=$(go env GOHOSTOS)
 host_arch=$(go env GOHOSTARCH)
 
@@ -32,15 +32,17 @@ for GOOS in darwin linux windows; do
         bundle="$stage/$name"
         program=portpeek
         [[ $GOOS != windows ]] || program=portpeek.exe
-        mkdir "$bundle"
+        mkdir -p "$bundle/docs"
         echo "正在打包 $platform/$GOARCH"
         go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$bundle/$program" .
-        cp README.md "$bundle/README.md"
+        cp README.md README.zh-CN.md LICENSE "$bundle/"
+        cp docs/portpeek-demo.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md "$bundle/docs/"
         write_notices "$bundle/$program" "$version" "$stage" > "$bundle/THIRD-PARTY-NOTICES.txt"
+        files=("$program" README.md README.zh-CN.md LICENSE docs/portpeek-demo.gif docs/icon.png docs/guide.md docs/guide.zh-CN.md THIRD-PARTY-NOTICES.txt)
         if [[ $GOOS == windows ]]; then
-            (cd "$bundle" && zip -q -X "$release/$name.zip" "$program" README.md THIRD-PARTY-NOTICES.txt)
+            (cd "$bundle" && zip -q -X "$release/$name.zip" "${files[@]}")
         else
-            tar -czf "$release/$name.tar.gz" -C "$bundle" "$program" README.md THIRD-PARTY-NOTICES.txt
+            tar -czf "$release/$name.tar.gz" -C "$bundle" "${files[@]}"
         fi
         if [[ $GOOS == "$host_os" && $GOARCH == "$host_arch" ]]; then
             cp -p "$bundle/$program" "$release/$program"

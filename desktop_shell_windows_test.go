@@ -25,7 +25,7 @@ func TestTrayPreview(t *testing.T) {
 	rows[1].ProjectKind = "application"
 	rows[2].ProjectKind = "script"
 	rows[11].ProjectKind = "workspace"
-	got := trayPreview(rows)
+	got := trayPreview(rows, nil)
 	want := []string{"2", "11", "1", "0", "3", "4", "5", "6", "7", "8"}
 	if len(got) != len(want) {
 		t.Fatalf("preview length = %d", len(got))
@@ -35,8 +35,8 @@ func TestTrayPreview(t *testing.T) {
 			t.Errorf("menu row %d maps to %s, want %s", i, got[i].ID, want[i])
 		}
 	}
-	if short := trayPreview(rows[:5]); short[0].ID != "0" || short[2].ID != "2" {
-		t.Error("a short preview must preserve the original order")
+	if short := trayPreview(rows[:5], nil); short[0].ID != "2" || short[2].ID != "0" {
+		t.Error("a short preview must still show projects first")
 	}
 	for i, row := range rows {
 		if row.ID != strconv.Itoa(i) {
@@ -48,8 +48,54 @@ func TestTrayPreview(t *testing.T) {
 		t.Errorf("long project hint = %q", hint)
 	}
 	unknown := snapshotRow{Name: "svc.exe", PID: 4, ProjectKind: "denied", ProjectLabel: "目录访问被拒"}
-	if text := trayProject(unknown); !strings.Contains(text, "svc.exe / 4") || !strings.Contains(text, "访问被拒") {
+	if text := desktopSourceLabel(unknown); !strings.Contains(text, "svc.exe / 4") || !strings.Contains(text, "访问被拒") {
 		t.Errorf("unknown project should identify its process and reason: %q", text)
+	}
+}
+
+func TestRowWatchTargetRequiresSpecificDirectory(t *testing.T) {
+	path := `C:\work\shop`
+	for _, kind := range []string{"project", "workspace", "script", "directory"} {
+		for _, badPath := range []string{"", "shop", `C:\`, `\\host\share`} {
+			if got := rowWatchTarget(snapshotRow{ProjectKind: kind, ProjectPath: badPath}); got != "" {
+				t.Errorf("row menu offered %q for %s %q", got, kind, badPath)
+			}
+		}
+		if got := rowWatchTarget(snapshotRow{ProjectKind: kind, ProjectPath: path}); got != path {
+			t.Errorf("row menu missed %s %q", kind, path)
+		}
+	}
+	for _, kind := range []string{"executable", "application", "forwarder", "unknown", "denied", ""} {
+		if got := rowWatchTarget(snapshotRow{ProjectKind: kind, ProjectPath: path, ProjectHint: path}); got != "" {
+			t.Errorf("row menu offered %q for %s", got, kind)
+		}
+	}
+}
+
+func TestWatchedDirectoriesPreferProjectEvidence(t *testing.T) {
+	watched := []string{`C:\Work\shop`}
+	for _, tc := range []struct {
+		path, kind string
+		want       bool
+	}{
+		{`c:\work\SHOP`, "project", true},
+		{`C:\work\SHOP\app`, "script", true},
+		{`C:\work\shopper`, "directory", false},
+		{`C:\work\shop\..\other`, "workspace", false},
+		{`D:\work\shop`, "project", false},
+		{`C:\work\shop\proxy.exe`, "forwarder", false},
+		{`C:\work\shop\server.exe`, "executable", false},
+		{`C:\work\shop`, "unknown", false},
+	} {
+		row := snapshotRow{ProjectKind: tc.kind, ProjectPath: tc.path}
+		if got := watchedDirectory(row, watched); got != tc.want {
+			t.Errorf("%s %s matched %v, want %v", tc.path, tc.kind, got, tc.want)
+		}
+	}
+	rows := make([]snapshotRow, maxTrayRows+1)
+	rows[maxTrayRows] = snapshotRow{ID: "watched", ProjectKind: "script", ProjectPath: watched[0]}
+	if got := trayPreview(rows, watched); got[0].ID != "watched" || len(got) != maxTrayRows {
+		t.Fatalf("watched listener was missing from the head of the tray: %+v", got)
 	}
 }
 
@@ -161,6 +207,7 @@ func TestDesktopWindowAndTray(t *testing.T) {
 	toggle := func() { win.PostMessage(hwnd, wmPortTray, point, 1<<16|win.NIN_SELECT) }
 	toggle()
 	var popup win.HWND
+	var selectedScript string
 	wait("left-click menu shows both same-name project paths", func() bool {
 		var menu win.HMENU
 		popup, menu = desktopTestPopup(threadID)
@@ -168,8 +215,22 @@ func TestDesktopWindowAndTray(t *testing.T) {
 			return false
 		}
 		first, second := desktopTestMenuText(menu, 1), desktopTestMenuText(menu, 2)
-		return strings.Contains(first, "127.0.0.1:3000") && strings.Contains(first, `甲\shop`) &&
-			strings.Contains(second, "[::1]:3001") && strings.Contains(second, `乙\shop`)
+		// A saved watch can move either fixture to the top of the real tray.
+		matchesA := func(text string) bool {
+			return strings.Contains(text, "127.0.0.1:3000") && strings.Contains(text, `甲\shop`)
+		}
+		matchesB := func(text string) bool {
+			return strings.Contains(text, "[::1]:3001") && strings.Contains(text, `乙\shop`)
+		}
+		switch {
+		case matchesA(first) && matchesB(second):
+			selectedScript = `D:\work\乙\shop\server.js`
+		case matchesB(first) && matchesA(second):
+			selectedScript = `C:\work\甲\shop\server.js`
+		default:
+			return false
+		}
+		return true
 	})
 	_, _, params := (&desktopShell{hwnd: hwnd}).menuAnchor(anchor)
 	cell := params.RcExclude
@@ -184,7 +245,7 @@ func TestDesktopWindowAndTray(t *testing.T) {
 		win.PostMessage(popup, win.WM_KEYDOWN, key, 1)
 	}
 	wait("selecting row opens the matching full path", func() bool {
-		return win.IsWindowVisible(hwnd) && strings.Contains(viewGetText(win.GetDlgItem(hwnd, viewDetailID)), `D:\work\乙\shop\server.js`)
+		return win.IsWindowVisible(hwnd) && strings.Contains(viewGetText(win.GetDlgItem(hwnd, viewDetailID)), selectedScript)
 	})
 	for _, action := range []string{"second tray activation", "Escape", "window cancellation"} {
 		release := make(chan struct{})

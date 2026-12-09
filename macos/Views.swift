@@ -5,6 +5,8 @@ import SwiftUI
 // Tools, which can ship the SwiftUI SDK without its newer State macro plugin.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
+let noFollowedPortsMessage = "这次没查到与所关注的端口或目录匹配的监听"
+
 enum RowGroup: String, CaseIterable {
     case projects = "项目与目录"
     case applications = "Mac 应用"
@@ -22,6 +24,7 @@ extension PortRow {
         switch projectKind {
         case "project", "workspace", "script", "directory": return .projects
         case "application": return .applications
+        case "executable" where iconPath != nil: return .applications
         default: return .processes
         }
     }
@@ -35,22 +38,28 @@ extension PortRow {
     var sourceLabel: String {
         switch projectKind {
         case "project": return "项目线索"
-        case "workspace": return "共用仓库"
-        case "script": return "启动脚本"
+        case "workspace": return "共用仓库，子项目未知"
+        case "script": return "启动文件目录"
         case "directory": return "工作目录"
         case "application": return "Mac 应用"
-        case "executable": return "程序文件"
+        case "executable": return "程序文件，项目未知"
         case "forwarder": return "转发进程"
         default: return "进程"
         }
     }
     var title: String {
-        projectLabel.isEmpty || (group == .processes && projectKind != "executable") ? processLabel : projectLabel
+        if projectKind == "executable", let path = iconPath {
+            return (path as NSString).lastPathComponent
+        }
+        return projectLabel.isEmpty || (group == .processes && projectKind != "executable") ? processLabel : projectLabel
     }
     var location: String {
+        if group == .applications {
+            return ((iconPath ?? projectHint) as NSString).abbreviatingWithTildeInPath
+        }
         guard group != .processes || projectKind == "executable" else { return projectHint }
         let shortPath = (projectHint as NSString).abbreviatingWithTildeInPath
-        return group == .applications ? shortPath : "\(sourceLabel) · \(shortPath)"
+        return "\(sourceLabel) · \(shortPath)"
     }
     var revealURL: URL? {
         guard group != .processes || projectKind == "executable",
@@ -62,7 +71,7 @@ extension PortRow {
     }
 
     func matches(_ term: String) -> Bool {
-        term.isEmpty || [endpoint, name, pidLabel, projectHint, projectLabel, sourceLabel].contains {
+        term.isEmpty || [endpoint, name, pidLabel, projectHint, projectLabel, sourceLabel, iconPath ?? ""].contains {
             $0.localizedCaseInsensitiveContains(term)
         }
     }
@@ -87,45 +96,97 @@ enum PortTheme {
     }
 }
 
+extension View {
+    func portPanel() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return background(PortTheme.panel)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(PortTheme.line).allowsHitTesting(false))
+    }
+
+    @MainActor
+    func listenerFollowMenu(for row: PortRow, ports: [Int], store: PortStore) -> some View {
+        contextMenu {
+            if let target = store.followTarget(for: row) {
+                if let path = target.directlyFollowedPath {
+                    Button("取消关注此目录") { store.removeFollowedDirectory(path) }
+                } else {
+                    Button("关注此目录") { store.addFollowedDirectory(target.url) }
+                }
+                if target.hasFollowedParent {
+                    Text(target.directlyFollowedPath == nil
+                         ? "上级目录已关注，也可单独关注此目录"
+                         : "取消后仍会匹配已关注的上级目录")
+                }
+                Divider()
+            }
+            if ports.count > 1 {
+                Menu("关注端口") {
+                    ForEach(ports.sorted(), id: \.self) { port in
+                        PortFollowMenuItem(port: port, store: store)
+                    }
+                }
+            } else {
+                PortFollowMenuItem(port: row.port, store: store)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct PortFollowMenuItem: View {
+    let port: Int
+    @ObservedObject var store: PortStore
+
+    var body: some View {
+        let followed = store.followedPorts.contains(port)
+        let title = followed ? "取消关注端口 \(port)" : "关注端口 \(port)"
+        Button(title) { store.setPort(port, followed: !followed) }
+    }
+}
+
 @MainActor
 struct WindowContent: View {
     private struct ListFilter: Hashable {
-        let group: RowGroup?
+        let scope: ListScope
         let search: String
     }
 
     @ObservedObject var store: PortStore
+    let openSettings: () -> Void
     @FocusState private var searching: Bool
 
     var body: some View {
         let rows = store.visibleRows
+        let showingFollowed = store.activeScope == .followed
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    Image(nsImage: PortPeekDelegate.portIcon).accessibilityHidden(true)
+                    if let image = PortMark.template {
+                        Image(nsImage: image).renderingMode(.template).accessibilityHidden(true)
+                    }
                     Text(verbatim: "PortPeek").font(.system(size: 14, weight: .semibold))
                 }
                 Spacer(minLength: 8)
-                scopeButton("全部", nil)
+                scopeButton("全部", .all)
+                scopeButton("关注", .followed)
                 ForEach(RowGroup.allCases, id: \.self) { group in
-                    scopeButton(group.rawValue, group)
+                    scopeButton(group.rawValue, .group(group))
                 }
                 Spacer(minLength: 8)
                 RefreshControl(store: store)
+                PortSettingsButton(action: openSettings)
             }
             .padding(.leading, 82).padding(.trailing, 16).frame(height: 44)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("监听端口").font(.system(size: 18, weight: .semibold))
-                    if !store.rows.isEmpty {
-                        Text("\(rows.count) 条")
-                            .font(.callout.monospacedDigit()).foregroundStyle(PortTheme.muted)
-                    }
+                    Text(showingFollowed ? "关注的端口" : "项目与端口").font(.system(size: 18, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 12)
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                        TextField("搜索端口、进程或路径", text: $store.search)
+                        TextField("搜索所有端口、项目或进程", text: $store.search)
                             .textFieldStyle(.plain).foregroundStyle(PortTheme.ink).focused($searching)
                         if !store.search.isEmpty {
                             Button { store.search = ""; searching = true } label: {
@@ -139,13 +200,31 @@ struct WindowContent: View {
                     .background(PortTheme.panel, in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(searching ? PortTheme.accent : PortTheme.line))
                 }
+                if showingFollowed {
+                    FollowManager(store: store)
+                }
                 if !store.rows.isEmpty, let message = store.errorMessage { StaleNotice(message: message) }
 
                 GeometryReader { geometry in
                     let wide = geometry.size.width >= 700
                     VStack(spacing: 0) {
-                        if store.rows.isEmpty {
+                        if showingFollowed && !store.hasFollows {
+                            VStack(spacing: 9) {
+                                Image(systemName: "star").font(.title2).foregroundStyle(PortTheme.muted)
+                                Text("还没有关注端口或目录")
+                                if store.rows.isEmpty, let message = store.errorMessage {
+                                    Text(verbatim: message).font(.caption).foregroundStyle(PortTheme.muted)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if (rows.isEmpty && store.loading) ||
+                                    (store.rows.isEmpty && (!showingFollowed || store.errorMessage != nil)) {
                             SnapshotState(store: store)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if showingFollowed && rows.isEmpty {
+                            Label(store.errorMessage == nil ? noFollowedPortsMessage : "上次结果中没有与关注项匹配的监听",
+                                  systemImage: "star")
+                                .foregroundStyle(PortTheme.muted)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else if rows.isEmpty {
                             VStack(spacing: 9) {
@@ -158,38 +237,12 @@ struct WindowContent: View {
                             .foregroundStyle(PortTheme.muted)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            ListenerColumns(wide: wide, row: nil)
-                                .padding(.horizontal, 22).frame(height: 29)
-                            Rectangle().fill(PortTheme.line).frame(height: 1)
-                            ScrollViewReader { proxy in
-                                List(selection: $store.selectedID) {
-                                    ForEach(rows) { row in
-                                        ListenerColumns(wide: wide, row: row)
-                                            .padding(.vertical, 4)
-                                            .listRowInsets(EdgeInsets(top: 1, leading: 14, bottom: 1, trailing: 14))
-                                            .tag(row.id).id(row.id)
-                                    }
-                                }
-                                // A new filter can replace both the rows and the selection.
-                                // Give AppKit a new table rather than reselecting during its delegate update.
-                                .id(ListFilter(group: store.group, search: store.search))
-                                .listStyle(.plain).scrollContentBackground(.hidden)
-                                .tint(PortTheme.accent)
-                                .environment(\.defaultMinListRowHeight, 39)
-                                .onChange(of: store.selectedID) { id in
-                                    scrollToSelection(id, in: proxy)
-                                }
-                                .onAppear { scrollToSelection(store.selectedID, in: proxy) }
-                            }
-                            if let row = rows.first(where: { $0.id == store.selectedID }) {
-                                Rectangle().fill(PortTheme.line).frame(height: 1)
-                                ListenerDetail(row: row).id(row.id)
-                            }
+                            ListenerResults(store: store, rows: rows, wide: wide)
+                                // Recreate the native table when its filter and selection change together.
+                                .id(ListFilter(scope: store.activeScope, search: store.search))
                         }
                     }
-                    .background(PortTheme.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PortTheme.line))
+                    .portPanel()
                 }
             }
             .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 16)
@@ -202,21 +255,16 @@ struct WindowContent: View {
         }
     }
 
-    private func scrollToSelection(_ id: String?, in proxy: ScrollViewProxy) {
-        guard let id else { return }
-        // AppKit must finish updating table selection before it can scroll the row.
-        DispatchQueue.main.async {
-            if store.selectedID == id { proxy.scrollTo(id) }
-        }
-    }
-
-    private func scopeButton(_ title: String, _ group: RowGroup?) -> some View {
-        let selected = store.group == group
-        return Button { store.group = group } label: {
+    private func scopeButton(_ title: String, _ scope: ListScope) -> some View {
+        let selected = store.activeScope == scope
+        return Button {
+            store.scope = scope
+            store.search = ""
+        } label: {
             Text(verbatim: title).lineLimit(1)
                 .font(.system(size: 12, weight: selected ? .semibold : .regular))
                 .foregroundStyle(selected ? PortTheme.ink : PortTheme.muted)
-                .padding(.horizontal, 10).frame(height: 26)
+                .padding(.horizontal, 7).frame(height: 26)
                 .background(selected ? PortTheme.panel : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? PortTheme.line : .clear))
                 .contentShape(Rectangle())
@@ -226,49 +274,277 @@ struct WindowContent: View {
     }
 }
 
-private struct ListenerColumns: View {
-    let wide: Bool
-    let row: PortRow?
+@MainActor
+private struct FollowManager: View {
+    @ObservedObject var store: PortStore
+    @ViewState private var portText = ""
 
     var body: some View {
-        HStack(spacing: 12) {
-            if let row {
-                Text(String(row.port)).font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .frame(width: 55, alignment: .leading)
-                HStack(spacing: 9) {
-                    Image(systemName: row.symbol).frame(width: 18).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: row.title).fontWeight(.medium)
-                        Text(verbatim: row.location).font(.caption).foregroundStyle(.secondary)
+        let port = PortStore.validPort(portText)
+        let alreadyFollowed = port.map(store.followedPorts.contains) ?? false
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text("端口").font(.callout.weight(.medium))
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 4) {
+                        ForEach(store.followedPorts.sorted(), id: \.self) { number in
+                            followedItem(String(number), description: "端口 \(number)") {
+                                store.setPort(number, followed: false)
+                            }
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(1).truncationMode(.middle)
-                if wide {
-                    Text(verbatim: row.address).font(.system(.callout, design: .monospaced))
-                        .lineLimit(1).truncationMode(.middle).frame(width: 130, alignment: .leading)
+                TextField("1–65535", text: $portText)
+                    .accessibilityLabel("端口号")
+                    .frame(width: 72).onSubmit(addPort)
+                Button(alreadyFollowed ? "已关注" : "添加端口", action: addPort)
+                    .disabled(port == nil || alreadyFollowed)
+            }
+            .frame(height: 30)
+            if !portText.isEmpty && port == nil {
+                Text("请输入 1 到 65535 的整数")
+                    .font(.caption).foregroundStyle(PortTheme.muted)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            HStack(spacing: 8) {
+                Text("目录").font(.callout.weight(.medium))
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 4) {
+                        ForEach(store.followedDirectories, id: \.self) { path in
+                            followedItem((path as NSString).abbreviatingWithTildeInPath, description: "目录 \(path)") {
+                                store.removeFollowedDirectory(path)
+                            }
+                        }
+                    }
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: row.processLabel).lineLimit(1).truncationMode(.middle)
-                    Text(verbatim: "PID \(row.pidLabel)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                .frame(width: 112, alignment: .leading)
+                AddDirectoryButton(store: store)
+            }
+            .frame(height: 30)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 10).padding(.vertical, 4).portPanel()
+    }
+
+    private func followedItem(_ title: String, description: String, remove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(verbatim: title).font(.callout).lineLimit(1).truncationMode(.middle)
+            Button(action: remove) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(PortTheme.muted)
+            }
+            .buttonStyle(.borderless).accessibilityLabel("移除关注\(description)")
+        }
+        .frame(maxWidth: 260)
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .background(PortTheme.canvas, in: RoundedRectangle(cornerRadius: 5))
+        .help(description)
+    }
+
+    private func addPort() {
+        guard let port = PortStore.validPort(portText), !store.followedPorts.contains(port) else { return }
+        store.setPort(port, followed: true)
+        portText = ""
+    }
+}
+
+@MainActor
+private struct AddDirectoryButton: View {
+    let store: PortStore
+
+    var body: some View {
+        Button("添加目录…", action: chooseDirectory)
+    }
+
+    private func chooseDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选择关注目录"
+        panel.prompt = "关注"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK {
+            for url in panel.urls { store.addFollowedDirectory(url) }
+        }
+    }
+}
+
+struct ListenerIcon: View {
+    let row: PortRow
+    let icon: NSImage?
+
+    var body: some View {
+        Group {
+            if let icon {
+                Image(nsImage: icon)
+                    .renderingMode(.original)
+                    .resizable().scaledToFit()
+                    .help(row.iconPath ?? "")
             } else {
-                Text("端口").frame(width: 55, alignment: .leading)
-                Text("项目或来源").frame(maxWidth: .infinity, alignment: .leading)
-                if wide { Text("监听地址").frame(width: 130, alignment: .leading) }
-                Text("监听进程").frame(width: 112, alignment: .leading)
+                Image(systemName: row.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(PortTheme.muted)
             }
         }
-        .font(row == nil ? .caption.weight(.medium) : .body)
-        .foregroundStyle(row == nil ? AnyShapeStyle(PortTheme.muted) : AnyShapeStyle(.primary))
-        .contentShape(Rectangle())
-        .help(row.map { "\($0.endpoint) · \($0.processLabel) · PID \($0.pidLabel)\n\($0.projectHint)" } ?? "")
+        .frame(width: 22, height: 22)
+        .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+private struct ListenerResults: View {
+    @ObservedObject var store: PortStore
+    let rows: [PortRow]
+    let wide: Bool
+
+    var body: some View {
+        let groups = ListenerGroup.grouped(rows)
+        let selected = rows.first { $0.id == store.selectedID }
+        let selectedGroupID = selected.map { ListenerGroup.ID($0) }
+        let selection = Binding<ListenerGroup.ID?>(
+            get: { selectedGroupID },
+            set: { id in
+                guard id != selectedGroupID, let group = groups.first(where: { $0.id == id }) else { return }
+                store.selectedID = group.first.id
+            }
+        )
+
+        VStack(spacing: 0) {
+            HStack {
+                Text("项目或来源 · 端口")
+                Spacer()
+                if wide { Text("进程") }
+            }
+            .font(.caption.weight(.medium)).foregroundStyle(PortTheme.muted)
+            .padding(.horizontal, 22).frame(height: 29)
+            Rectangle().fill(PortTheme.line).frame(height: 1)
+
+            ScrollViewReader { proxy in
+                let scrollToSelection = {
+                    guard let id = selectedGroupID else { return }
+                    DispatchQueue.main.async {
+                        if store.selectedID == selected?.id { proxy.scrollTo(id) }
+                    }
+                }
+                List(selection: selection) {
+                    ForEach(groups) { group in
+                        ListenerSummary(group: group, icon: store.icon(for: group.first),
+                                        followedCount: group.rows.filter(store.isFollowed).count, wide: wide)
+                            .padding(.horizontal, 14).padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, minHeight: 39)
+                            .background {
+                                // The native table insets its hosted cell from the selection on both sides.
+                                (group.id == selectedGroupID ? PortTheme.selection : PortTheme.panel)
+                                    .padding(.horizontal, -8)
+                            }
+                            .listRowInsets(EdgeInsets())
+                            .listenerFollowMenu(for: group.first, ports: group.ports, store: store)
+                            .tag(group.id).id(group.id)
+                    }
+                }
+                .listStyle(.plain).scrollContentBackground(.hidden)
+                .tint(PortTheme.accent)
+                .environment(\.defaultMinListRowHeight, 39)
+                .onAppear(perform: scrollToSelection)
+                .onChange(of: selectedGroupID) { _ in scrollToSelection() }
+            }
+            if let selected, let group = groups.first(where: { $0.id == selectedGroupID }) {
+                Rectangle().fill(PortTheme.line).frame(height: 1)
+                if group.rows.count > 1 {
+                    ListenerSelector(group: group, store: store)
+                }
+                ListenerDetail(row: selected, store: store).id(selected.id)
+            }
+        }
+    }
+}
+
+private struct ListenerSummary: View {
+    let group: ListenerGroup
+    let icon: NSImage?
+    let followedCount: Int
+    let wide: Bool
+
+    var body: some View {
+        let row = group.first
+        HStack(spacing: 9) {
+            ListenerIcon(row: row, icon: icon)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(verbatim: group.title).font(.headline)
+                    Text(verbatim: group.portSummary(limit: wide ? 4 : 2))
+                        .font(.system(.callout, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(PortTheme.accent).fixedSize()
+                        .accessibilityLabel("端口 \(group.portSummary(limit: wide ? 4 : 2))")
+                    if followedCount > 0 {
+                        let allFollowed = followedCount == group.rows.count
+                        let label = allFollowed ? "已关注" : "组内 \(followedCount) 条监听已关注"
+                        Image(systemName: allFollowed ? "star.fill" : "star.leadinghalf.filled")
+                            .font(.caption2).foregroundStyle(PortTheme.accent)
+                            .accessibilityLabel(label).help(label)
+                    }
+                }
+                HStack(spacing: 6) {
+                    if group.rows.count > 1 {
+                        Text("\(group.rows.count) 条监听").fixedSize()
+                    }
+                    Text(verbatim: group.location)
+                }
+                .font(.caption).foregroundStyle(PortTheme.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if wide {
+                Text(verbatim: Set(group.rows.map(\.processLabel)).sorted().joined(separator: "、"))
+                    .font(.callout).foregroundStyle(PortTheme.muted)
+                    .frame(width: 110, alignment: .trailing)
+            }
+        }
+        .lineLimit(1).truncationMode(.middle)
+        .foregroundStyle(PortTheme.ink).contentShape(Rectangle())
+    }
+}
+
+private struct ListenerSelector: View {
+    let group: ListenerGroup
+    @ObservedObject var store: PortStore
+
+    var body: some View {
+        let showPID = Set(group.rows.map(\.pid)).count > 1
+        let selectedID = store.selectedID
+        HStack(spacing: 8) {
+            Text("监听地址").font(.caption).foregroundStyle(PortTheme.muted)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 5) {
+                        ForEach(group.rows) { row in
+                            Button { store.selectedID = row.id } label: {
+                                Text(verbatim: showPID ? "\(row.endpoint) · PID \(row.pidLabel)" : row.endpoint)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .fixedSize()
+                                    .padding(.horizontal, 7).padding(.vertical, 4)
+                                    .foregroundStyle(row.id == selectedID ? PortTheme.accent : PortTheme.muted)
+                                    .background(row.id == selectedID ? PortTheme.selection : PortTheme.panel,
+                                                in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(row.id == selectedID ? .isSelected : [])
+                            .help("\(row.endpoint) · \(row.processLabel) · PID \(row.pidLabel)")
+                            .listenerFollowMenu(for: row, ports: [row.port], store: store)
+                            .id(row.id)
+                        }
+                    }
+                }
+                .onAppear { if let id = selectedID { proxy.scrollTo(id) } }
+                .onChange(of: selectedID) { if let id = $0 { proxy.scrollTo(id) } }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 14).padding(.top, 6)
+        .background(PortTheme.canvas)
     }
 }
 
 private struct ListenerDetail: View {
     let row: PortRow
+    @ObservedObject var store: PortStore
     @ViewState private var showingEvidence = false
 
     var body: some View {
@@ -276,6 +552,7 @@ private struct ListenerDetail: View {
             HStack(spacing: 8) {
                 Text(verbatim: row.endpoint)
                     .font(.system(.headline, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                    .listenerFollowMenu(for: row, ports: [row.port], store: store)
                 Text(verbatim: "\(row.processLabel) · PID \(row.pidLabel)")
                     .font(.callout).foregroundStyle(PortTheme.muted).lineLimit(1)
                 Spacer(minLength: 4)
@@ -292,6 +569,8 @@ private struct ListenerDetail: View {
                             .textSelection(.enabled).padding(16)
                         }
                         .frame(width: 350).frame(maxHeight: 240).fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(PortTheme.ink)
+                        .background(PortTheme.panel)
                     }
                 if let path = row.projectPath, !path.isEmpty {
                     Button {
@@ -319,6 +598,19 @@ private struct ListenerDetail: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PortTheme.canvas)
+    }
+}
+
+struct PortSettingsButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "gearshape")
+                .frame(width: 26, height: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(PortTheme.muted)
+        .help("打开设置").accessibilityLabel("设置")
     }
 }
 

@@ -55,7 +55,8 @@ type desktopResult struct {
 // result to the buffered channel and wakes the window owning it.
 type desktopShell struct {
 	hwnd           win.HWND
-	icon           win.HICON
+	trayIcon       win.HICON
+	windowIcons    [2]win.HICON // Owned handles installed with WM_SETICON (small, large).
 	view           *desktopView
 	taskbarCreated uint32
 	trayAdded      bool
@@ -116,13 +117,19 @@ func runDesktopInstance(className string, load func(context.Context) ([]snapshot
 		s.worker.Wait() // Let CommandContext stop and reap PowerShell before exiting.
 	}()
 	instance := win.GetModuleHandle(nil)
-	s.icon = win.LoadIcon(instance, win.MAKEINTRESOURCE(1))
-	if s.icon == 0 {
-		s.icon = win.LoadIcon(0, win.MAKEINTRESOURCE(win.IDI_APPLICATION))
+	classIcon := win.LoadIcon(instance, win.MAKEINTRESOURCE(1))
+	if classIcon == 0 {
+		classIcon = win.LoadIcon(0, win.MAKEINTRESOURCE(win.IDI_APPLICATION))
+	}
+	s.trayIcon = classIcon
+	var smallIcon win.HICON
+	if win.LoadIconMetric(instance, win.MAKEINTRESOURCE(1), win.LIM_SMALL, &smallIcon) == win.S_OK && smallIcon != 0 {
+		s.trayIcon = smallIcon
+		defer win.DestroyIcon(smallIcon)
 	}
 	class := win.WNDCLASSEX{
 		LpfnWndProc: windows.NewCallback(s.windowProc), HInstance: instance,
-		HIcon: s.icon, HIconSm: s.icon, HCursor: win.LoadCursor(0, win.MAKEINTRESOURCE(win.IDC_ARROW)),
+		HIcon: classIcon, HCursor: win.LoadCursor(0, win.MAKEINTRESOURCE(win.IDC_ARROW)),
 		HbrBackground: win.COLOR_BTNFACE + 1, LpszClassName: desktopText(className),
 	}
 	class.CbSize = uint32(unsafe.Sizeof(class))
@@ -140,13 +147,19 @@ func runDesktopInstance(className string, load func(context.Context) ([]snapshot
 		if !s.closing {
 			win.DestroyWindow(s.hwnd)
 		}
+		for _, icon := range s.windowIcons {
+			if icon != 0 {
+				win.DestroyIcon(icon)
+			}
+		}
 	}()
-	s.view, err = newDesktopView(s.hwnd)
+	s.view, err = newDesktopView(s.hwnd, watchedKey)
 	if err != nil {
 		win.DestroyWindow(s.hwnd)
 		return err
 	}
 	dpi := int32(win.GetDpiForWindow(s.hwnd))
+	s.setWindowIcons(s.hwnd, uint32(dpi))
 	if dpi > 96 {
 		win.SetWindowPos(s.hwnd, 0, 0, 0, 900*dpi/96, 600*dpi/96, win.SWP_NOMOVE|win.SWP_NOZORDER)
 	}
@@ -169,8 +182,24 @@ func runDesktopInstance(className string, load func(context.Context) ([]snapshot
 	}
 }
 
+func (s *desktopShell) setWindowIcons(hwnd win.HWND, dpi uint32) {
+	instance := win.GetModuleHandle(nil)
+	for slot, metric := range [...]int32{win.SM_CXSMICON, win.SM_CXICON} {
+		size := win.GetSystemMetricsForDpi(metric, dpi)
+		var icon win.HICON
+		if size <= 0 || win.LoadIconWithScaleDown(instance, win.MAKEINTRESOURCE(1), size, size, &icon) != win.S_OK || icon == 0 {
+			continue
+		}
+		win.SendMessage(hwnd, win.WM_SETICON, uintptr(slot), uintptr(icon))
+		if previous := s.windowIcons[slot]; previous != 0 {
+			win.DestroyIcon(previous)
+		}
+		s.windowIcons[slot] = icon
+	}
+}
+
 func (s *desktopShell) trayData() win.NOTIFYICONDATA {
-	n := win.NOTIFYICONDATA{HWnd: s.hwnd, UID: 1, HIcon: s.icon, UCallbackMessage: wmPortTray,
+	n := win.NOTIFYICONDATA{HWnd: s.hwnd, UID: 1, HIcon: s.trayIcon, UCallbackMessage: wmPortTray,
 		UFlags: win.NIF_MESSAGE | win.NIF_ICON | win.NIF_TIP | win.NIF_SHOWTIP}
 	n.CbSize = uint32(unsafe.Sizeof(n))
 	copy(n.SzTip[:], windows.StringToUTF16("PortPeek"))
@@ -262,6 +291,7 @@ func (s *desktopShell) windowProc(hwnd win.HWND, message uint32, wParam, lParam 
 		win.SetWindowPos(hwnd, 0, rect.Left, rect.Top, rect.Right-rect.Left, rect.Bottom-rect.Top,
 			win.SWP_NOZORDER|win.SWP_NOACTIVATE)
 		if s.view != nil {
+			s.setWindowIcons(hwnd, uint32(wParam&0xffff))
 			s.view.resize()
 		}
 	case win.WM_GETMINMAXINFO:
@@ -270,14 +300,21 @@ func (s *desktopShell) windowProc(hwnd win.HWND, message uint32, wParam, lParam 
 		desktopCopy.Call(lParam+unsafe.Offsetof(win.MINMAXINFO{}.PtMinTrackSize),
 			uintptr(unsafe.Pointer(&minSize)), unsafe.Sizeof(minSize))
 	case win.WM_COMMAND:
-		if uint16(wParam) == 1001 && uint16(wParam>>16) == win.BN_CLICKED {
+		if uint16(wParam) == viewRefreshID && uint16(wParam>>16) == win.BN_CLICKED {
 			s.refresh()
 		} else if s.view != nil {
 			s.view.command(wParam, lParam)
 		}
+	case win.WM_CONTEXTMENU:
+		if s.view != nil && win.HWND(wParam) == s.view.list {
+			point := win.POINT{X: int32(int16(lParam)), Y: int32(int16(lParam >> 16))}
+			s.view.showRowWatchMenu(point)
+			return 0
+		}
+		return win.DefWindowProc(hwnd, message, wParam, lParam)
 	case win.WM_NOTIFY:
 		if s.view != nil {
-			s.view.notify(lParam)
+			return s.view.notify(lParam)
 		}
 	case wmPortShow:
 		s.show("")
@@ -362,29 +399,36 @@ func trayPriority(row snapshotRow) int {
 	return 2
 }
 
-func trayPreview(rows []snapshotRow) []snapshotRow {
-	if len(rows) <= maxTrayRows {
-		return rows
+// The main list and tray keep the snapshot's port order within each group.
+// Unknown sources remain visible and searchable alongside project rows.
+func desktopRowGroups(rows []snapshotRow, watched []string) [4][]int {
+	var groups [4][]int
+	for i, row := range rows {
+		rank := 1 + trayPriority(row)
+		if watchedDirectory(row, watched) {
+			rank = 0
+		}
+		groups[rank] = append(groups[rank], i)
 	}
-	// Keep the snapshot's port order within each group. Entries with a known
-	// project path stay visible even when system ports fill the first screen.
-	preview := make([]snapshotRow, 0, maxTrayRows)
-	for rank := 0; rank < 3; rank++ {
-		for _, row := range rows {
-			if trayPriority(row) == rank {
-				preview = append(preview, row)
-				if len(preview) == maxTrayRows {
-					return preview
-				}
+	return groups
+}
+
+func trayPreview(rows []snapshotRow, watched []string) []snapshotRow {
+	preview := make([]snapshotRow, 0, min(maxTrayRows, len(rows)))
+	for _, group := range desktopRowGroups(rows, watched) {
+		for _, i := range group {
+			preview = append(preview, rows[i])
+			if len(preview) == maxTrayRows {
+				return preview
 			}
 		}
 	}
 	return preview
 }
 
-func trayProject(row snapshotRow) string {
+func desktopSourceLabel(row snapshotRow) string {
 	label := desktopProjectLabel(row)
-	if trayPriority(row) == 2 {
+	if trayPriority(row) == 2 && row.ProjectKind != "executable" {
 		return viewOwner(row) + " · " + label
 	}
 	return label
@@ -454,8 +498,8 @@ func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
 		}
 		var rows []snapshotRow
 		if preview {
-			rows = trayPreview(s.rows)
-			status := "TCP 监听"
+			rows = trayPreview(s.rows, s.view.watched)
+			status := "项目与端口"
 			if !s.lastRead.IsZero() {
 				status += fmt.Sprintf(" · %d 条 · %s", len(s.rows), s.lastRead.Format("15:04:05"))
 			}
@@ -473,7 +517,11 @@ func (s *desktopShell) trayMenu(point win.POINT, preview bool) {
 			appendDesktopItem(menu, 0, status, win.MF_GRAYED)
 			for i, row := range rows {
 				endpoint := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
-				appendDesktopItem(menu, menuFirstRow+uintptr(i), endpoint+"    "+trayHint(trayProject(row)), 0)
+				project := trayHint(desktopSourceLabel(row))
+				if watchedDirectory(row, s.view.watched) {
+					project = "★ " + project
+				}
+				appendDesktopItem(menu, menuFirstRow+uintptr(i), project+"    "+endpoint, 0)
 			}
 			appendDesktopItem(menu, 0, "", win.MF_SEPARATOR)
 		}

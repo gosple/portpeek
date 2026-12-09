@@ -85,3 +85,46 @@ func TestReadableLocationsAndRootFallback(t *testing.T) {
 		t.Fatalf("forwarder exposed as project: %+v", snapshot[5])
 	}
 }
+
+func TestApplicationPathIsIndependentOfProject(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("USERPROFILE", base)
+	root := filepath.VolumeName(base) + string(os.PathSeparator)
+	app := filepath.Join(base, "First", "Service.app")
+	secondApp := filepath.Join(base, "Second", "Service.app")
+	exe := filepath.Join(app, "Contents", "MacOS", "service")
+	plain := filepath.Join(base, "plain")
+	if err := os.Mkdir(plain, 0755); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "site")
+	if err := os.Mkdir(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "go.mod"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		row        listener
+		kind, path string
+	}{
+		{listener{cwd: root, appPath: app, forwarder: true}, "forwarder", ""},
+		{listener{cwd: project, appPath: app}, "project", project},
+		{listener{cwd: plain, appPath: app}, "directory", plain},
+		{listener{script: filepath.Join(plain, "server.js"), appPath: app}, "script", plain},
+		{listener{cwd: base, appPath: app, exePath: exe}, "executable", exe},
+		{listener{cwd: root, appPath: app}, "application", app},
+		{listener{cwd: root, appPath: secondApp}, "application", secondApp},
+	}
+	var rows []listener
+	for _, c := range cases {
+		rows = append(rows, c.row)
+	}
+	for i, got := range snapshotRows(rows) {
+		c := cases[i]
+		if got.ApplicationPath != c.row.appPath || got.ProjectKind != c.kind || got.ProjectPath != c.path {
+			t.Errorf("case %d: %+v", i, got)
+		}
+	}
+}

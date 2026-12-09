@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>PortPeek · 端口冒号（冰蓝）</title>
+  <defs>
+    <path id="plate" d="M326 90H698C848 90 928 170 928 320V692C928 842 848 922 698 922H326C176 922 96 842 96 692V320C96 170 176 90 326 90Z"/>
+    <linearGradient id="indigo" x1="0.17" y1="0" x2="0.72" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#363659"/>
+      <stop offset="0.49" stop-color="#242640"/>
+      <stop offset="1" stop-color="#141627"/>
+    </linearGradient>
+    <radialGradient id="bloom" cx="0.86" cy="0.10" r="0.89">
+      <stop stop-color="#7964D8" stop-opacity=".48"/>
+      <stop offset=".54" stop-color="#5A51B3" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#4C569B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".4" y2="1">
+      <stop stop-color="#D7D6FF" stop-opacity=".45"/>
+      <stop offset=".3" stop-color="#B7B3F1" stop-opacity=".19"/>
+      <stop offset="1" stop-color="#8792DB" stop-opacity=".07"/>
+    </linearGradient>
+    <linearGradient id="ceramic" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".55" stop-color="#F3F3FF"/>
+      <stop offset="1" stop-color="#D8DCF3"/>
+    </linearGradient>
+    <linearGradient id="signal" x1=".22" y1="0" x2=".75" y2="1">
+      <stop stop-color="#CDFAFF"/>
+      <stop offset=".48" stop-color="#9EEFFF"/>
+      <stop offset="1" stop-color="#81DBFC"/>
+    </linearGradient>
+    <path id="bracket" d="M430 332Q434 332 434 336V381Q434 385 430 385H361C338 385 324 399 324 422V590C324 613 338 627 361 627H430Q434 627 434 631V676Q434 680 430 680H359C302 680 268 646 268 589V423C268 366 302 332 359 332Z"/>
+    <g id="frame">
+      <use xlink:href="#bracket"/>
+      <use xlink:href="#bracket" transform="translate(1024 0) scale(-1 1)"/>
+    </g>
+  </defs>
+  <use xlink:href="#plate" fill="url(#indigo)"/>
+  <use xlink:href="#plate" fill="url(#bloom)"/>
+  <use xlink:href="#plate" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <use xlink:href="#frame" fill="#12122B" opacity=".35" transform="translate(0 5)"/>
+  <use xlink:href="#frame" fill="url(#ceramic)"/>
+  <g fill="url(#signal)">
+    <circle cx="512" cy="437" r="40"/>
+    <circle cx="512" cy="575" r="40"/>
+  </g>
+</svg>

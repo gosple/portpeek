@@ -19,17 +19,32 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var mainWindow: NSWindow?
+    private var settingsWindow: NSWindow?
+    private var appearanceObservation: NSKeyValueObservation?
     private var localClickMonitor: Any?
     private var outsideClickMonitor: Any?
     private var becameActiveAt = ProcessInfo.processInfo.systemUptime
     private var raisedByReopen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--show-followed") { store.scope = .followed }
+        applyAppearance(.saved)
+        // A popover anchored to the menu bar can inherit its vibrant appearance.
+        // Keep it in step with the app even when macOS changes modes mid-session.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                self?.popover.appearance = NSApp.effectiveAppearance
+            }
+        }
         installMenus()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         if let button = item.button {
-            button.image = Self.portIcon
+            if let image = PortMark.template {
+                button.image = image
+            } else {
+                button.title = "[:]"
+            }
             button.toolTip = "PortPeek"
             button.setAccessibilityLabel("PortPeek")
             button.target = self
@@ -44,36 +59,13 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         popover.contentViewController = NSHostingController(rootView: StatusContent(
             store: store,
             openWindow: { [weak self] row in self?.openWindow(selecting: row) },
-            quit: { NSApp.terminate(nil) }
+            quit: { NSApp.terminate(nil) },
+            openSettings: { [weak self] in self?.showSettings() }
         ))
         // AppKit positions the popover before SwiftUI lays out its content.
         popover.contentSize = StatusContent.size
         openWindow(selecting: nil)
     }
-
-    static let portIcon: NSImage = {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-            NSColor.black.set()
-            let mark = NSBezierPath()
-            mark.lineWidth = 2
-            mark.lineJoinStyle = .round
-            mark.lineCapStyle = .round
-            mark.move(to: NSPoint(x: 3.8, y: 2))
-            mark.line(to: NSPoint(x: 3.8, y: 15.3))
-            mark.line(to: NSPoint(x: 9.8, y: 15.3))
-            mark.curve(to: NSPoint(x: 14.5, y: 12),
-                       controlPoint1: NSPoint(x: 12.3, y: 15.3), controlPoint2: NSPoint(x: 14, y: 14))
-            mark.move(to: NSPoint(x: 14.1, y: 8.7))
-            mark.curve(to: NSPoint(x: 9.8, y: 7),
-                       controlPoint1: NSPoint(x: 13.1, y: 7.5), controlPoint2: NSPoint(x: 11.8, y: 7))
-            mark.line(to: NSPoint(x: 7.5, y: 7))
-            mark.stroke()
-            NSBezierPath(ovalIn: NSRect(x: 5.9, y: 5.4, width: 3.2, height: 3.2)).fill()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
 
     func applicationDidBecomeActive(_ notification: Notification) {
         becameActiveAt = ProcessInfo.processInfo.systemUptime
@@ -120,6 +112,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             return
         }
         guard let button = statusItem?.button else { return }
+        popover.appearance = NSApp.effectiveAppearance
         store.refresh()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -167,6 +160,11 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         if let row { store.showInWindow(row) }
         let window = mainWindow ?? makeMainWindow()
         mainWindow = window
+        bringToFront(window)
+        store.refresh()
+    }
+
+    private func bringToFront(_ window: NSWindow) {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14.0, *) {
@@ -174,7 +172,6 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
-        store.refresh()
     }
 
     private func makeMainWindow() -> NSWindow {
@@ -186,7 +183,9 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
-        let content = NSHostingController(rootView: WindowContent(store: store))
+        let content = NSHostingController(rootView: WindowContent(store: store, openSettings: { [weak self] in
+            self?.showSettings()
+        }))
         content.sizingOptions = [.minSize]
         window.contentViewController = content
         window.setContentSize(frame.size)
@@ -198,10 +197,35 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     @objc private func showMainWindow() { openWindow(selecting: nil) }
     @objc private func refresh() { store.refresh() }
 
+    private func applyAppearance(_ mode: PortAppearance) {
+        NSApp.appearance = mode.appearance
+        popover.appearance = NSApp.effectiveAppearance
+    }
+
+    @objc private func showSettings() {
+        popover.performClose(nil)
+        if let settingsWindow {
+            bringToFront(settingsWindow)
+            return
+        }
+        let controller = NSHostingController(rootView: AppearanceSettingsView { [weak self] mode in
+            self?.applyAppearance(mode)
+        })
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable]
+        window.title = "PortPeek 设置"
+        window.isReleasedWhenClosed = false
+        window.center()
+        settingsWindow = window
+        bringToFront(window)
+    }
+
     private func installMenus() {
         let menuBar = NSMenu()
         let app = NSMenu(title: "PortPeek")
         app.addItem(withTitle: "关于 PortPeek", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "隐藏 PortPeek", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "退出 PortPeek", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

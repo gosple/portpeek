@@ -51,7 +51,7 @@ export GOOS=darwin CGO_ENABLED=0
 # when the user's developer-tools cache is read-only.
 swift_cache=${SWIFT_MODULE_CACHE_PATH:-"$stage/swift-cache"}
 sdk=$(xcrun --sdk macosx --show-sdk-path)
-sources=(macos/App.swift macos/PortStore.swift macos/Views.swift macos/StatusContent.swift)
+sources=(macos/App.swift macos/PortMark.swift macos/PortStore.swift macos/Views.swift macos/StatusContent.swift macos/AppearanceSettings.swift)
 for arch in arm64 x86_64; do
     export GOARCH=$arch
     if [[ $arch == x86_64 ]]; then GOARCH=amd64; fi
@@ -74,8 +74,10 @@ else
     done > "$notices"
 fi
 
-xcrun swift -module-cache-path "$swift_cache" macos/make-icon.swift "$stage/PortPeek.iconset"
+xcrun swiftc -parse-as-library -module-cache-path "$swift_cache" macos/make-icon.swift -o "$stage/make-icon"
+"$stage/make-icon" "$stage/PortPeek.iconset"
 iconutil -c icns "$stage/PortPeek.iconset" -o "$contents/Resources/AppIcon.icns"
+cp assets/portpeek-template.svg "$contents/Resources/PortPeekTemplate.svg"
 codesign --force --sign - --timestamp=none --identifier "$bundle_id.helper" "$contents/Helpers/portpeek"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict --all-architectures "$app"

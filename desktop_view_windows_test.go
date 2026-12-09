@@ -4,14 +4,18 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 func TestDesktopWindowPortsAndProjects(t *testing.T) {
@@ -23,20 +27,23 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 		t.Fatal("could not create a native test window")
 	}
 	defer win.DestroyWindow(parent)
-	v, err := newDesktopView(parent)
+	watchKey := fmt.Sprintf(`Software\PortPeek.Test.%d.%d`, os.Getpid(), time.Now().UnixNano())
+	defer registry.DeleteKey(registry.CURRENT_USER, watchKey)
+	v, err := newDesktopView(parent, watchKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer v.destroy()
 
 	// Route the controls' synchronous notifications as the main window does.
+	shell := desktopShell{view: v, hwnd: parent, results: make(chan desktopResult, 1)}
 	var oldProc uintptr
 	callback := windows.NewCallback(func(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		switch msg {
 		case win.WM_COMMAND:
 			v.command(w, l)
-		case win.WM_NOTIFY:
-			v.notify(l)
+		case win.WM_NOTIFY, win.WM_CONTEXTMENU, wmPortResult:
+			return shell.windowProc(hwnd, msg, w, l)
 		}
 		return win.CallWindowProc(oldProc, hwnd, msg, w, l)
 	})
@@ -70,13 +77,23 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 	}
 	v.setSnapshot(rows, nil, false)
 	assertCount(2)
-	assertCell(0, 0, "3000")
-	assertCell(0, 3, `甲\shop · 启动文件目录`)
-	assertCell(1, 0, "3001")
-	assertCell(1, 3, `乙\shop · 启动文件目录`)
+	assertCell(0, 1, "3000")
+	assertCell(0, 0, `甲\shop · 启动文件目录`)
+	assertCell(1, 1, "3001")
+	assertCell(1, 0, `乙\shop · 启动文件目录`)
+	if os.Getenv("PORTPEEK_GUI_INTERACTIVE_TEST") == "1" {
+		testDesktopRowWatchMenus(t, &shell)
+	}
+	v.watched = []string{`D:\项目`}
+	v.rebuild(v.selected)
+	assertCell(0, 0, `★ 乙\shop · 启动文件目录`)
+	assertCell(1, 1, "3000")
+	if !strings.Contains(viewGetText(v.status), "关注目录下共 1 条") {
+		t.Fatal("watch summary does not match project rows")
+	}
 	viewSetText(v.search, `C:\项目\甲`)
 	assertCount(1)
-	assertCell(0, 3, `甲\shop · 启动文件目录`)
+	assertCell(0, 0, `甲\shop · 启动文件目录`)
 
 	// Choosing an item in the tray must reveal it even if an old filter hides it.
 	v.selectID("b")
@@ -120,14 +137,144 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 		t.Fatal("failed refresh was not distinguished from a current snapshot")
 	}
 	v.setSnapshot([]snapshotRow{{ID: "x", Name: "svc.exe", PID: 9, ProjectKind: "unknown", ProjectLabel: "只有盘符根目录", Evidence: []string{"根目录不足以归属到项目"}}}, nil, false)
-	assertCell(0, 2, "svc.exe / 9")
-	assertCell(0, 3, "只有盘符根目录")
+	assertCell(0, 3, "svc.exe / 9")
+	assertCell(0, 0, "svc.exe / 9 · 只有盘符根目录")
 	if viewGetText(v.path) != "" || win.IsWindowEnabled(v.copyPath) || !strings.Contains(viewGetText(v.detail), "根目录") {
 		t.Fatal("missing project path must clear the previous path and explain the reason")
 	}
 	v.setSnapshot(nil, nil, false)
 	assertCount(0)
-	if viewGetText(v.detail) != "" || !strings.Contains(viewGetText(v.status), "没有可见") {
+	if viewGetText(v.detail) != "" || !strings.Contains(viewGetText(v.status), "没有可见") || !strings.Contains(viewGetText(v.status), "本次未发现能归到关注目录") {
 		t.Fatal("successful empty snapshot retained stale project detail")
 	}
+}
+
+func testDesktopRowWatchMenus(t *testing.T, shell *desktopShell) {
+	t.Helper()
+	v := shell.view
+	thread := win.GetCurrentThreadId()
+	original := v.rows
+	target := original[1].ProjectPath
+	parentDir := `D:\项目`
+	pack := func(p win.POINT) uintptr { return uintptr(uint16(p.X)) | uintptr(uint16(p.Y))<<16 }
+	rowPoint := func(index int) win.POINT {
+		var bounds win.RECT
+		if viewSendData(v.list, win.LVM_GETITEMRECT, uintptr(index), unsafe.Pointer(&bounds)) == 0 {
+			t.Fatal("could not locate list row")
+		}
+		return win.POINT{X: bounds.Right - 30, Y: (bounds.Top + bounds.Bottom) / 2}
+	}
+	runMenu := func(mouse bool, wantAction string, parentWatch, refresh bool) {
+		t.Helper()
+		result := make(chan error, 1)
+		go func() {
+			var popup win.HWND
+			var menu win.HMENU
+			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+				popup, menu = desktopTestPopup(thread)
+				if menu != 0 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			hint := "上级目录已关注，也可单独关注此目录"
+			if wantAction == "取消关注此目录" {
+				hint = "上级目录已关注，取消后仍会置顶"
+			}
+			var err error
+			switch {
+			case menu == 0:
+				err = errors.New("row menu did not open")
+			case desktopTestMenuText(menu, 0) != target:
+				err = fmt.Errorf("row menu targeted %q instead of %q", desktopTestMenuText(menu, 0), target)
+			case (desktopTestMenuText(menu, 1) == hint) != parentWatch:
+				err = errors.New("menu did not explain parent coverage")
+			case desktopTestMenuText(menu, int(win.GetMenuItemCount(menu))-1) != wantAction:
+				err = errors.New("unexpected directory action")
+			}
+			if menu != 0 {
+				if err == nil {
+					if refresh {
+						shell.results <- desktopResult{rows: original[:1]}
+						win.SendMessage(v.parent, wmPortResult, 0, 0)
+					}
+					win.PostMessage(popup, win.WM_KEYDOWN, win.VK_END, 1)
+					win.PostMessage(popup, win.WM_KEYDOWN, win.VK_RETURN, 1)
+				} else {
+					win.PostMessage(popup, win.WM_KEYDOWN, win.VK_ESCAPE, 1)
+				}
+			}
+			result <- err
+		}()
+		if mouse {
+			coords := pack(rowPoint(1))
+			win.PostMessage(v.list, win.WM_RBUTTONDOWN, win.MK_RBUTTON, coords)
+			win.PostMessage(v.list, win.WM_RBUTTONUP, 0, coords)
+		} else {
+			win.PostMessage(v.list, win.WM_CONTEXTMENU, uintptr(v.list), ^uintptr(0))
+		}
+		for {
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			default:
+				var message win.MSG
+				if win.PeekMessage(&message, 0, 0, 0, win.PM_REMOVE) {
+					win.TranslateMessage(&message)
+					win.DispatchMessage(&message)
+				} else {
+					time.Sleep(time.Millisecond)
+				}
+			}
+		}
+	}
+	checkValues := func(want ...string) {
+		t.Helper()
+		got, err := readWatchedDirectories(v.watchKey)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("saved directories %q, want %q (error %v)", got, want, err)
+		}
+	}
+
+	point := rowPoint(1)
+	point.Y += 80
+	win.ClientToScreen(v.list, &point)
+	if index, _ := v.rowAtContextPoint(point); index != -1 {
+		t.Fatal("blank space targeted an existing row")
+	}
+	many := make([]snapshotRow, 80)
+	for i := range many {
+		many[i] = original[0]
+		many[i].ID = fmt.Sprint(i)
+	}
+	v.setSnapshot(many, nil, false)
+	v.selectIndex(70)
+	point = rowPoint(70)
+	win.ClientToScreen(v.list, &point)
+	if index, _ := v.rowAtContextPoint(point); index != 70 {
+		t.Fatalf("scrolled hit mapped to visible index %d", index)
+	}
+	v.setSnapshot(original, nil, false)
+
+	// The first item is selected. Right-click the last column of the second.
+	runMenu(true, "关注此目录", false, false)
+	checkValues(target)
+	v.setDirectoryWatched(parentDir, true)
+	viewSetText(v.search, "3001")
+	runMenu(false, "取消关注此目录", true, false)
+	checkValues(parentDir)
+	runMenu(false, "关注此目录", true, false)
+	checkValues(parentDir, target)
+	runMenu(false, "取消关注此目录", true, true)
+	if len(v.rows) != 1 {
+		t.Fatal("refresh did not replace the snapshot during the open menu")
+	}
+	v.setSnapshot(original, nil, false)
+	checkValues(parentDir)
+	v.setDirectoryWatched(parentDir, false)
+	viewSetText(v.search, "")
+	v.selectID(original[0].ID)
 }

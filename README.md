@@ -1,73 +1,111 @@
-# PortPeek
+<div align="center">
 
-**简体中文** | [English](README.en.md)
+<img src="docs/icon.png" width="96" alt="PortPeek icon" />
 
-**3000 端口被占了，是哪份代码在跑？** PortPeek 从本机正在监听的 TCP 端口出发，帮你找到对应的项目目录。
+<h1>PortPeek</h1>
 
-![在 Mac 版 PortPeek 中搜索 3000，看到占用该端口的是 studio/shop](docs/portpeek-demo.gif)
+<p><strong>Port 3000 is taken — trace local listening TCP ports back to the exact project directory.</strong></p>
 
-比如你同时开着 `agency/shop` 和 `studio/shop`，两份前端的进程都叫 `node`。桌面版把项目名和端口排在同一行，同名时补上上级目录。搜 `3000` 就能看哪一份用了这个端口，也可以在终端运行 `portpeek 3000`。
+<p>
+  <strong>English</strong> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="docs/guide.md">User Guide</a>
+</p>
 
-点开记录可以看完整路径和判断依据，例如进程从哪个目录启动、那里有没有 `package.json`。线索只够定位到共用仓库时，会标明「具体子项目未知」。只查到转发进程时，也会标明后端未知。
+<p>
+  <a href="https://github.com/gosple/portpeek/releases"><img src="https://img.shields.io/github/v/release/gosple/portpeek?display_name=tag&label=release" alt="GitHub Release" /></a>
+  <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.26+" />
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="Platforms: macOS, Windows, Linux" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
+</p>
 
-在 Mac 菜单栏或 Windows 托盘点开 PortPeek 就能预览端口。终端版支持 macOS、Windows 和 Linux。所有查询都只读。
+</div>
 
-## 关注常用的端口和代码目录
+---
 
-在 Mac 主窗口或菜单栏预览中，右键项目行，选「关注此目录」就能关注 `studio/shop`。也可以选「关注端口 3000」。一行有多个端口时，从「关注端口」子菜单选具体号码。下次即使换了进程或项目使用 `3000`，刷新后仍能在关注页看到它。Windows 可右键点击项目所在行，选择「关注此目录」或「取消关注此目录」。
+<p align="center">
+  <img src="docs/portpeek-demo.gif" alt="Searching for port 3000 in PortPeek on Mac shows that studio/shop is listening" width="760" />
+  <br />
+  <sub>Search <code>3000</code> and immediately see which copy of <code>shop</code> owns it — <code>studio/shop</code>, not <code>agency/shop</code>.</sub>
+</p>
 
-点 Mac 主窗口「全部」旁的「关注」，可以查看和管理已关注的端口与目录。输入端口号后按回车，即使它暂时没有监听也能先关注。点「添加目录…」可选文件夹，点关注项旁的叉号可移除。端口和目录分别保存，一条监听只要匹配其中一项就会显示。
+## Why PortPeek?
 
-想关注一组项目，可以在 Mac 的关注页添加它们的上级目录，例如 `work/studio`。Windows 的入口在主窗口的「关注目录」。即使项目换了端口，只要还能定位到这个目录或它的子目录，仍会在主窗口和菜单栏或托盘预览里优先显示。上级目录和单个项目可以分别关注。只取消子目录时，上级目录的关注仍然生效。下次打开应用时会记住你的选择。
+When you run `agency/shop` and `studio/shop` at the same time, standard port tools only tell you `node` (PID `8421`) is listening on `:3000`. PortPeek bridges the gap between raw sockets and your source tree—without touching or killing anything automatically.
 
-关注状态随端口列表一起刷新。其他目录的项目、应用和转发进程仍能搜到，所以即使占用 `3000` 的是另一个项目，也能查到它。查不到能归入关注目录的端口时，项目仍可能在运行，例如服务只在容器内监听。
-
-## Windows 图形版
-
-普通 Intel 或 AMD 电脑选 `PortPeek_0.4.0_windows_desktop_amd64.zip`，Windows ARM 电脑选 `PortPeek_0.4.0_windows_desktop_arm64.zip`。解压到一个文件夹，双击里面的 **PortPeek.exe**。主窗口按行显示项目或来源及对应端口，选中一行可以核对监听地址、进程和 PID。
-
-- 单击任务栏右下角带网口的蓝色 **P** 图标，可预览最多十条监听。带 ★ 的关注项排在最前，其次是其他有项目目录线索的记录。再点图标、点到菜单外或按 Esc 可以收起。图标可能收在时钟旁的 **^** 里。
-- 点预览中的一条记录，可在主窗口查看完整路径和判断依据，也可以点「复制路径」。点「打开完整端口列表」能看到全部记录，也可以搜索或刷新。
-- 点窗口右上角的 **×** 会收起窗口，托盘仍可用。要完全退出，右击托盘图标，选择「退出 PortPeek」。
-
-图形版内含查询功能，使用 Windows 自带的 PowerShell 读取本机信息。如果只取得程序的位置，详情会标明「程序文件」。相对脚本名、程序安装目录都不足以推断源码项目。
-
-## Mac 图形版
-
-解压 `PortPeek_0.4.0_macOS_universal.zip`，把 **PortPeek.app** 拖入「应用程序」并双击。应用启动后，屏幕顶部菜单栏会显示一个单色网口图标。
-
-- 点菜单栏的网口图标打开端口预览。浮窗左上角显示与 Dock 相同的蓝色 **P** 图标和 **PortPeek** 名称，有匹配的记录时会优先列出「已关注」。再点一次、按 Esc 或点到预览外即可收起。点一条记录查看完整路径和依据，有文件位置时可以复制路径或在 Finder 中显示。
-- 两处列表都会显示监听进程所属 Mac 应用的访达图标。转发进程显示转发工具的图标，后端项目仍标为未知。查不到应用包时，会显示项目、转发或进程的分类图标。
-- 主窗口顶部可以切换「全部」「关注」「项目与目录」「Mac 应用」和「其他进程」。搜索端口、进程或路径时会查全部记录。
-- 同一 Mac 应用的多条监听在列表和菜单栏预览里合并显示。选中一组后，点窗口底部的监听地址，就能逐条核对端口、进程、PID 和判断依据。同名但路径不同的项目会分别显示。
-- 点右上角的刷新图标或按 `⌘R` 重新查询。
-- 主窗口和菜单栏预览共用一套外观，默认跟随 Mac。点任一窗口的齿轮或按 `⌘,` 打开设置，可选「跟随系统」「浅色」或「深色」。下次打开时会记住选择。
-- 点窗口红色关闭按钮后，菜单栏图标继续可用。点 Dock 图标可以找回主窗口，窗口已在最前面时再点可收起，`⌘Q` 退出应用。
-
-图形版同时支持 Apple 芯片和 Intel Mac，从应用包内运行查询。系统要求 macOS 13 或更高版本。
-
-## 终端版
-
-选对应系统和芯片的软件包，解压后在该目录打开终端。每个包都带独立可执行文件，使用时无需安装 Go、Python 或 Node。
-
-| 电脑 | 选择的软件包 | 解压后运行 |
+| | `lsof` / `netstat` | **PortPeek** |
 | --- | --- | --- |
-| Mac，Apple 芯片 | `portpeek_0.4.0_macos_arm64.tar.gz` | `./portpeek` |
-| Mac，Intel 芯片 | `portpeek_0.4.0_macos_amd64.tar.gz` | `./portpeek` |
-| Windows，Intel / AMD 64 位 | `portpeek_0.4.0_windows_amd64.zip` | `.\portpeek.exe` |
-| Windows，ARM64 | `portpeek_0.4.0_windows_arm64.zip` | `.\portpeek.exe` |
-| Linux，Intel / AMD 64 位 | `portpeek_0.4.0_linux_amd64.tar.gz` | `./portpeek` |
-| Linux，ARM64 | `portpeek_0.4.0_linux_arm64.tar.gz` | `./portpeek` |
+| **What you see** | `node`, `PID`, raw address | **Project folder** + port + process + PID |
+| **Same-named repos** | Indistinguishable `node` processes | Disambiguates with parent folder (e.g. `studio/shop` vs `agency/shop`) |
+| **Why it matched** | None | **Verifiable evidence** (CWD, `package.json`, absolute script/JAR path) |
+| **Safety** | Manual inspection | **100% read-only** — inspects sockets without modifying or killing processes |
+| **Form factor** | Platform-specific CLI flags | **macOS Menu Bar App**, **Windows Tray App**, **Cross-platform TUI & CLI** |
 
-把程序放到 `PATH` 中的目录，即可在任意项目里运行 `portpeek`。用 `portpeek --version` 查看版本。
+### Highlights
 
-## 浏览端口
+- **Project-aware resolution**: Maps listening TCP sockets to working directories, absolute Node/Python script paths, Java JARs, or `.app` bundles.
+- **Evidence-first & honest boundaries**: Every match explains *why* it matched. When clues stop at a shared monorepo root or a container forwarder, PortPeek explicitly marks the subproject or backend as unknown instead of guessing.
+- **Read-only by design**: Safe to run anytime—queries never terminate processes or alter network state.
+- **Follow ports & directories**: Pin frequently used ports or parent folders (like `work/studio`) so active services stay at the top of your Mac menu bar or Windows tray preview.
+- **Native desktop + TUI + CLI**: Native Swift/AppKit app on macOS, native Win32 desktop/tray app on Windows, and a Bubble Tea TUI + script-friendly CLI across macOS, Windows, and Linux.
 
-在终端输入 `portpeek` 打开 Bubble Tea 列表。每条监听单独一行，按端口号排序。用 ↑ / ↓ 选择，Enter 查看完整路径和判断依据，Esc 返回列表。按 `r` 重新读取监听情况，按 `q` 退出。
+---
 
-输出重定向到文件或管道时，`portpeek` 打印一次完整查询结果后退出。要直接查一个端口，可以在终端或脚本里运行 `portpeek 3000`。
+## Installation
 
-## 单端口查询示例
+### Desktop Apps & Prebuilt Binaries
+
+**[Download the latest build from GitHub Releases →](https://github.com/gosple/portpeek/releases)**
+
+All release archives are self-contained—no Go, Python, or Node runtime required.
+
+| Platform | Variant | Archive |
+| --- | --- | --- |
+| **macOS** (13+, Apple silicon & Intel) | Desktop App (Menu Bar + Main Window) | `PortPeek_<version>_macOS_universal.zip` |
+| **Windows** (64-bit Intel / AMD) | Desktop App (Tray + Main Window) | `PortPeek_<version>_windows_desktop_amd64.zip` |
+| **Windows** (ARM64) | Desktop App (Tray + Main Window) | `PortPeek_<version>_windows_desktop_arm64.zip` |
+| **macOS** (`arm64` / `amd64`) | Terminal TUI & CLI | `portpeek_<version>_macos_<arch>.tar.gz` |
+| **Windows** (`amd64` / `arm64`) | Terminal TUI & CLI | `portpeek_<version>_windows_<arch>.zip` |
+| **Linux** (`amd64` / `arm64`) | Terminal TUI & CLI | `portpeek_<version>_linux_<arch>.tar.gz` |
+
+> Tip: Place the `portpeek` binary in a directory on your `PATH` to run it from any workspace.
+
+### Install CLI with Go
+
+Requires **Go 1.26 or later**:
+
+```bash
+go install github.com/gosple/portpeek@latest
+```
+
+---
+
+## Quick Start
+
+### 1. Desktop (Mac Menu Bar & Windows Tray)
+
+- **macOS**: Drag `PortPeek.app` into **Applications**, launch it, and click the menu bar icon to preview listeners or press `⌘R` to refresh. Right-click any row to follow its directory or port.
+- **Windows**: Extract and run `PortPeek.exe`, then click the tray icon with the ice-blue colon to preview up to 10 listeners (`★` followed items first) or open the full searchable window.
+
+> **UI Language Note**: The desktop apps and terminal output currently use Simplified Chinese labels. English UI localization is on the roadmap, and the [User Guide](docs/guide.md) maps every button and menu label to English.
+
+### 2. Terminal TUI (`portpeek`)
+
+Run `portpeek` in an interactive terminal to open the sorted Bubble Tea list:
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` or `j` / `k` | Navigate list or scroll details |
+| `PgUp` / `PgDn` | Page up / down |
+| `Enter` | Inspect full path & evidence |
+| `r` | Refresh listeners |
+| `Esc` / `q` | Back / Quit |
+
+### 3. Single-Port Lookup & Scripts (`portpeek 3000`)
+
+```bash
+portpeek 3000
+```
 
 ```text
 127.0.0.1:3000   TCP 正在监听   node（PID 8421）
@@ -77,22 +115,63 @@
   如果多个应用共用这个目录，具体子项目未知。
 ```
 
-`node` 是监听 3000 的进程名。两份项目都叫 `shop` 时，看完整路径就能认出是哪一份。同一端口有多条监听时会逐条显示。认出项目后，可以保留服务、回到启动它的终端按 `Ctrl+C`，或给新服务换端口。
+When piped or redirected, `portpeek` prints a single snapshot and exits (`0` on success including empty results, `1` on lookup failure, `2` on invalid arguments).
 
-| 系统 | 可查到的线索 |
+For complete desktop workflows, theme settings, following parent folders, and keybindings, see the **[User Guide](docs/guide.md)**.
+
+---
+
+## How It Works
+
+| Platform | Inspection Mechanism |
 | --- | --- |
-| macOS | 用系统自带的 `lsof` 枚举监听，核对工作目录、绝对路径启动的 Node/Python 脚本或 Java JAR。系统报告的 .app 或程序文件能单独作为应用线索。普通用户可能看不到其他用户的服务。 |
-| Linux | 从当前网络命名空间的 `/proc/net/tcp` 和 `tcp6` 读取监听，核对持有套接字的进程与工作目录。挂载视图和根目录一致时，进一步核实绝对启动文件。跨用户权限受限时可能只有地址和端口。 |
-| Windows | 用系统自带的 Windows PowerShell 查询监听表和进程。Node 或 Python 直接启动脚本时，能核实本地绝对路径才显示脚本目录。仅取得相对脚本名时，项目未知。能核实的程序文件可在详情中查看。 |
+| **macOS** | Built-in `lsof` — inspects working directories, absolute Node/Python scripts or Java JARs, and system `.app` bundles / executables. |
+| **Linux** | `/proc/net/tcp` & `tcp6` — resolves socket-holding PIDs and working directories in the current network namespace, verifying absolute launch files when mount views match. |
+| **Windows** | Built-in Windows PowerShell — queries listening sockets and process metadata, verifying local absolute script paths for Node/Python and executable locations. |
 
-只定位到共用仓库时，具体子项目未知。只看到容器转发进程时，容器内的项目也未知。某些端口转发由系统网络规则完成，宿主机可能没有对应的监听记录。
+<details>
+<summary><strong>Honest boundaries &amp; known limitations</strong></summary>
 
-“未发现可见的监听记录”表示查询成功，结果只代表当时的可见范围。文本查询成功（含空结果）的退出码为 `0`，监听表读取失败为 `1`，参数错误为 `2`。
+- **Shared monorepos**: If evidence only identifies a repository root shared by multiple apps, PortPeek explicitly marks the specific subproject as unknown.
+- **Containers & port forwarders**: If only a host forwarder is visible, the backend project inside the container stays unknown. Forwarding handled purely by OS network rules may have no host listener.
+- **Cross-user permissions**: Standard user accounts may not see full process details (or services on macOS) owned by other users.
 
-## 从源码构建
+</details>
 
-开发需要 Go 1.26 或更高版本。在仓库目录运行 `go test ./...`，再运行 `go build .` 即可生成当前系统的程序。在 macOS 或 Linux 上运行 `./scripts/package.sh` 可生成上表中的六个软件包，输出在 `dist/`，同目录的 `SHA256SUMS` 用于核验文件。
+---
 
-构建 Mac 图形版还需要 Apple 的开发者命令行工具。在 Mac 上运行 `./scripts/package-macos-app.sh`，即可在 `dist/` 取得双击可用的 `PortPeek.app` 和分发用的 ZIP。
+## Build from Source
 
-在 macOS 或 Linux 上运行 `./scripts/package-windows-app.sh`，可交叉构建带原生图标的 Windows 桌面版，两种架构的 ZIP 均在 `dist/`。
+Requires **Go 1.26+** (and Xcode Command Line Tools on macOS to build `PortPeek.app`).
+
+```bash
+# Run tests and build the CLI/TUI binary for your current platform
+go test ./...
+go build .
+
+# Package CLI archives + SHA256SUMS for macOS, Linux, and Windows (dist/)
+./scripts/package.sh
+
+# Build universal PortPeek.app and macOS distribution ZIP (run on macOS)
+./scripts/package-macos-app.sh
+
+# Cross-compile Windows desktop ZIPs with native icons (run on macOS or Linux)
+./scripts/package-windows-app.sh
+```
+
+---
+
+## Roadmap
+
+- [ ] English / bilingual localization for desktop apps and CLI output
+- [ ] Package manager distribution via Homebrew, Scoop, and Winget
+- [ ] GitHub Actions CI & automated multi-platform releases
+- [ ] Additional runtime & framework project heuristics
+
+---
+
+## Contributing & License
+
+Issues, bug reports, and pull requests are welcome at [github.com/gosple/portpeek/issues](https://github.com/gosple/portpeek/issues).
+
+PortPeek is open-source software licensed under the [MIT License](LICENSE).

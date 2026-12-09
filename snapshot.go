@@ -8,16 +8,17 @@ import (
 )
 
 type snapshotRow struct {
-	ID           string   `json:"id"`
-	Address      string   `json:"address"`
-	Port         int      `json:"port"`
-	PID          int      `json:"pid"`
-	Name         string   `json:"name"`
-	ProjectHint  string   `json:"projectHint"`
-	ProjectKind  string   `json:"projectKind"`
-	ProjectPath  string   `json:"projectPath"`
-	ProjectLabel string   `json:"projectLabel"`
-	Evidence     []string `json:"evidence"`
+	ID              string   `json:"id"`
+	Address         string   `json:"address"`
+	Port            int      `json:"port"`
+	PID             int      `json:"pid"`
+	Name            string   `json:"name"`
+	ProjectHint     string   `json:"projectHint"`
+	ProjectKind     string   `json:"projectKind"`
+	ProjectPath     string   `json:"projectPath"`
+	ApplicationPath string   `json:"applicationPath,omitempty"`
+	ProjectLabel    string   `json:"projectLabel"`
+	Evidence        []string `json:"evidence"`
 }
 
 func writeSnapshot(w io.Writer, rows []listener) error {
@@ -47,6 +48,7 @@ func snapshotRows(rows []listener) []snapshotRow {
 			ID: fmt.Sprintf("%s#%d", key, seen[key]), Address: display(row.address),
 			Port: row.port, PID: row.pid, Name: display(row.name),
 			ProjectKind: info.kind, ProjectPath: info.path, ProjectHint: info.hint, ProjectLabel: info.hint, Evidence: info.evidence,
+			ApplicationPath: row.appPath,
 		})
 	}
 	labels := distinctPathLabels(paths)

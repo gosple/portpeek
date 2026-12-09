@@ -154,16 +154,12 @@ func readDarwinEvidence(row *listener, listedAfter time.Time) {
 	}
 	exe, _ := p.Exe()
 	row.exePath = verifiedUnixExecutable(exe)
-	if !row.forwarder && row.exePath != "" {
-		if runtime := unixRuntime(row.exePath); runtime != "" {
-			if argv, err := p.CmdlineSlice(); err == nil {
-				script, denied := verifiedUnixEntry(unixEntryArgument(runtime, argv))
-				row.script = script
-				row.denied = row.denied || denied
-			}
-		}
-		if row.script == "" && (row.cwd == "" || row.cwd == "/") {
-			row.appPath = darwinApplication(row.exePath)
+	row.appPath = darwinApplication(row.exePath)
+	if runtime := unixRuntime(row.exePath); !row.forwarder && runtime != "" {
+		if argv, err := p.CmdlineSlice(); err == nil {
+			script, denied := verifiedUnixEntry(unixEntryArgument(runtime, argv))
+			row.script = script
+			row.denied = row.denied || denied
 		}
 	}
 	if row.cwd == "" && row.script == "" && row.appPath == "" && row.exePath == "" {

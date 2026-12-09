@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -6,65 +7,69 @@ struct StatusContent: View {
     @ObservedObject var store: PortStore
     let openWindow: (PortRow?) -> Void
     let quit: () -> Void
+    let openSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text("TCP 监听")
-                    .font(.system(size: 16, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                if !store.rows.isEmpty {
-                    Text("\(store.rows.count) 条")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(PortTheme.muted)
+                Image(nsImage: NSApp.applicationIconImage)
+                    .renderingMode(.original)
+                    .resizable()
+                    .frame(width: 36, height: 36)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: "PortPeek")
+                        .font(.system(size: 15, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 6) {
+                        Text("项目与端口")
+                        if !store.rows.isEmpty {
+                            Text("\(store.rows.count) 条监听").monospacedDigit()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(PortTheme.muted)
                 }
                 Spacer()
                 RefreshControl(store: store)
+                PortSettingsButton(action: openSettings)
             }
             .padding(.horizontal, 16)
             .frame(height: 50)
 
-            if store.rows.isEmpty {
-                GeometryReader { geometry in
-                    ScrollView {
+            GeometryReader { geometry in
+                ScrollView {
+                    if store.rows.isEmpty {
                         SnapshotState(store: store)
                             .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-                    }
-                }
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if let error = store.errorMessage {
-                            StaleNotice(message: error)
-                        }
-                        ForEach(RowGroup.allCases, id: \.self) { group in
-                            let matches = store.rows.filter { $0.group == group }
-                            if !matches.isEmpty {
-                                Text(group.rawValue)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(PortTheme.muted)
-                                    .accessibilityAddTraits(.isHeader)
-                                    .padding(.leading, 10)
-                                    .padding(.top, 11)
-                                    .padding(.bottom, 3)
-                                ForEach(matches) { row in
-                                    PreviewPortRow(row: row) { openWindow(row) }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if let error = store.errorMessage { StaleNotice(message: error) }
+                            let groups = ListenerGroup.grouped(store.rows)
+                            let followed = groups.filter { $0.rows.contains(where: store.isFollowed) }
+                            let followedIDs = Set(followed.map(\.id))
+                            if store.hasFollows {
+                                if followed.isEmpty && !store.loading && store.errorMessage == nil {
+                                    Text(verbatim: noFollowedPortsMessage)
+                                        .font(.caption).foregroundStyle(PortTheme.muted)
+                                        .padding(10)
+                                } else {
+                                    section("已关注", groups: followed)
                                 }
                             }
+                            ForEach(RowGroup.allCases, id: \.self) { category in
+                                section(category.rawValue, groups: groups.filter {
+                                    $0.first.group == category && !followedIDs.contains($0.id)
+                                })
+                            }
                         }
+                        .padding(.horizontal, 3)
+                        .padding(.bottom, 6)
                     }
-                    .padding(.horizontal, 3)
-                    .padding(.bottom, 6)
                 }
-                .background(PortTheme.panel, in: RoundedRectangle(cornerRadius: 12))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(PortTheme.line, lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .padding(.horizontal, 8)
             }
+            .portPanel()
+            .padding(.horizontal, 8)
 
             HStack {
                 Button { openWindow(nil) } label: {
@@ -84,25 +89,48 @@ struct StatusContent: View {
         .foregroundStyle(PortTheme.ink)
         .background(PortTheme.canvas)
     }
+
+    @ViewBuilder
+    private func section(_ title: String, groups: [ListenerGroup]) -> some View {
+        if !groups.isEmpty {
+            Text(verbatim: title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PortTheme.muted)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, 10)
+                .padding(.top, 11)
+                .padding(.bottom, 3)
+            ForEach(groups) { group in
+                PreviewPortRow(group: group, icon: store.icon(for: group.first)) { openWindow(group.first) }
+                    .listenerFollowMenu(for: group.first, ports: group.ports, store: store)
+            }
+        }
+    }
 }
 
 private struct PreviewPortRow: View {
-    let row: PortRow
+    let group: ListenerGroup
+    let icon: NSImage?
     let action: () -> Void
     @ViewState private var hovered = false
+
+    private var row: PortRow { group.first }
+    private var summary: String {
+        if group.rows.count == 1 {
+            return "\(row.endpoint)，\(row.title)，\(row.processLabel)，PID \(row.pidLabel)"
+        }
+        let ports = group.ports.map(String.init).joined(separator: "、")
+        return "\(group.title)，\(group.rows.count) 条监听，端口 \(ports)"
+    }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: row.symbol)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(PortTheme.muted)
-                    .frame(width: 20)
-                    .accessibilityHidden(true)
+                ListenerIcon(row: row, icon: icon)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: row.title)
+                    Text(verbatim: group.title)
                         .font(.system(size: 13, weight: .medium))
-                    Text(verbatim: row.location)
+                    Text(verbatim: group.location)
                         .font(.caption)
                         .foregroundStyle(PortTheme.muted)
                 }
@@ -111,16 +139,21 @@ private struct PreviewPortRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(String(row.port))
+                    Text(verbatim: group.portSummary(limit: 2))
                         .font(.system(.body, design: .monospaced).weight(.semibold))
-                    if row.group != .processes {
+                        .lineLimit(1)
+                    if group.rows.count > 1 {
+                        Text("\(group.rows.count) 条监听")
+                            .font(.caption)
+                            .foregroundStyle(PortTheme.muted)
+                    } else if row.group != .processes {
                         Text(verbatim: row.processLabel)
                             .font(.caption)
                             .foregroundStyle(PortTheme.muted)
                             .lineLimit(1)
                     }
                 }
-                .frame(width: 66, alignment: .trailing)
+                .frame(width: group.ports.count > 1 ? 132 : 66, alignment: .trailing)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(PortTheme.muted)
@@ -133,8 +166,8 @@ private struct PreviewPortRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("\(row.endpoint) · \(row.processLabel) · PID \(row.pidLabel)\n\(row.projectHint)")
-        .accessibilityLabel("\(row.endpoint)，\(row.title)，\(row.processLabel)，PID \(row.pidLabel)，\(row.projectHint)")
+        .help("\(summary)\n\(group.location)")
+        .accessibilityLabel("\(summary)，\(group.location)")
         .accessibilityHint("在主窗口查看监听详情")
     }
 }
