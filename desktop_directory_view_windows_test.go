@@ -88,4 +88,15 @@ func TestDesktopDirectoryGroupsFrontendAndBackend(t *testing.T) {
 	if v.selected != id {
 		t.Fatalf("refresh changed the selected directory from %q to %q", id, v.selected)
 	}
+
+	// The child appeared first in the snapshot. Keep the family together in
+	// the native list without counting the child's listener in the parent.
+	child := snapshotRow{ID: "ui", Port: 3001, PID: 56, Name: "node.exe", ProjectKind: "project", ProjectPath: folder + `\ui`}
+	v.setSnapshot([]snapshotRow{child, other, back, front, unattributed}, nil, false)
+	assertDirectory(3, "64")
+	for i, title := range []string{"demo", "ui", "other"} {
+		if got := desktopPanelCell(v.list, i, 0); got != title {
+			t.Fatalf("directory row %d: got %q, want %q", i, got, title)
+		}
+	}
 }

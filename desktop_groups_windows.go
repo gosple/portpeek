@@ -69,14 +69,18 @@ func listenerGroupPath(r snapshotRow) string {
 	return desktopProjectPath(r)
 }
 
+func listenerPathKey(path string) string {
+	// Preserve component case: Windows also supports case-sensitive folders.
+	path = filepath.Clean(path)
+	volume := filepath.VolumeName(path)
+	return strings.ToLower(volume) + path[len(volume):]
+}
+
 func listenerGroupID(r snapshotRow) string {
 	dir := rowWatchTarget(r)
 	path := listenerGroupPath(r)
 	if filepath.IsAbs(path) {
-		// Preserve component case: Windows also supports case-sensitive folders.
-		path = filepath.Clean(path)
-		volume := filepath.VolumeName(path)
-		path = strings.ToLower(volume) + path[len(volume):]
+		path = listenerPathKey(path)
 		if dir != "" {
 			// A directory can contain independent services. Their endpoints
 			// and process identities remain separate in the group's details.
@@ -221,7 +225,61 @@ func groupListeners(rows []snapshotRow, watched []string, ports []int, term stri
 	slices.SortStableFunc(groups, func(a, b desktopListenerGroup) int {
 		return cmp.Or(cmp.Compare(a.Category, b.Category), cmp.Compare(a.priority, b.priority))
 	})
+	// Directory rows occupy the first section after the category sort.
+	count := 0
+	for count < len(groups) && groups[count].Category == listenerDirectories {
+		count++
+	}
+	orderDirectoryFamilies(groups[:count])
 	return groups
+}
+
+// Keep each visible directory above its descendants. A family keeps the
+// position of its highest-ranked member, including a followed descendant.
+func orderDirectoryFamilies(groups []desktopListenerGroup) {
+	if len(groups) < 2 {
+		return
+	}
+	byPath := make(map[string]int, len(groups))
+	for i, group := range groups {
+		byPath[listenerPathKey(group.Path)] = i
+	}
+	const root = -1
+	children := make(map[int][]int)
+	linked := make([]bool, len(groups))
+	for i := range groups {
+		// Register each branch on its first appearance in the existing order.
+		for !linked[i] {
+			linked[i] = true
+			parent := root
+			path := listenerPathKey(groups[i].Path)
+			for dir := filepath.Dir(path); dir != path; dir = filepath.Dir(path) {
+				if at, ok := byPath[dir]; ok {
+					parent = at
+					break
+				}
+				path = dir
+			}
+			children[parent] = append(children[parent], i)
+			if parent == root {
+				break
+			}
+			i = parent
+		}
+	}
+	if len(children[root]) == len(groups) {
+		return
+	}
+	ordered := make([]desktopListenerGroup, 0, len(groups))
+	var appendChildren func(int)
+	appendChildren = func(parent int) {
+		for _, i := range children[parent] {
+			ordered = append(ordered, groups[i])
+			appendChildren(i)
+		}
+	}
+	appendChildren(root)
+	copy(groups, ordered)
 }
 
 func (g desktopListenerGroup) contains(rows []snapshotRow, id string) bool {

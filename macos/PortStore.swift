@@ -140,6 +140,46 @@ struct ListenerGroup: Identifiable {
         }
         return term.isEmpty ? groups : groups.filter { $0.matchCount > 0 }
     }
+
+    // Only visible directories participate, so a search or section never gains extra rows.
+    static func parentsBeforeChildren(_ groups: [ListenerGroup]) -> [ListenerGroup] {
+        var directories = [String: Int]()
+        for (i, group) in groups.enumerated() {
+            if case let .directory(path) = group.id { directories[path] = i }
+        }
+        guard directories.count > 1 else { return groups }
+
+        var parents = [Int: Int]()
+        for (path, i) in directories {
+            var ancestor = (path as NSString).deletingLastPathComponent
+            while !ancestor.isEmpty && ancestor != "/" {
+                if let parent = directories[ancestor] {
+                    parents[i] = parent
+                    break
+                }
+                ancestor = (ancestor as NSString).deletingLastPathComponent
+            }
+        }
+        guard !parents.isEmpty else { return groups }
+
+        // The earliest member in the original order sets the position of its whole branch.
+        var seen = Set<Int>(), roots = [Int](), children = [Int: [Int]]()
+        for i in groups.indices {
+            var node = i
+            while seen.insert(node).inserted {
+                guard let parent = parents[node] else { roots.append(node); break }
+                children[parent, default: []].append(node)
+                node = parent
+            }
+        }
+        var ordered = [ListenerGroup](), pending = Array(roots.reversed())
+        ordered.reserveCapacity(groups.count)
+        while let node = pending.popLast() {
+            ordered.append(groups[node])
+            if let branch = children[node] { pending.append(contentsOf: branch.reversed()) }
+        }
+        return ordered
+    }
 }
 
 // Comparing directory identities also handles case-sensitive volumes and symlink aliases.
@@ -312,7 +352,7 @@ final class PortStore: ObservableObject {
 
     var visibleGroups: [ListenerGroup] {
         let candidates = activeScope == .all ? rows : rows.filter(scopeIncludes)
-        return ListenerGroup.grouped(candidates, matching: searchTerm)
+        return ListenerGroup.parentsBeforeChildren(ListenerGroup.grouped(candidates, matching: searchTerm))
     }
 
     private func selectVisibleRow(preferredGroup: ListenerGroup.ID? = nil, requireMatch: Bool = false) {

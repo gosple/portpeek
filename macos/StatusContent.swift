@@ -114,7 +114,7 @@ struct StatusContent: View {
                 .padding(.leading, 10)
                 .padding(.top, 11)
                 .padding(.bottom, 3)
-            ForEach(groups) { group in
+            ForEach(ListenerGroup.parentsBeforeChildren(groups)) { group in
                 PreviewPortRow(group: group, icon: store.icon(for: group)) { openWindow(group.preferred) }
                     .listenerFollowMenu(for: group.first, ports: group.ports, store: store)
             }

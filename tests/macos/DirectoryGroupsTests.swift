@@ -37,6 +37,43 @@ private enum DirectoryGroupsTests {
         try check(store.rows.count == snapshot.count, "Lost records during snapshot refresh")
     }
 
+    @MainActor private static func testDirectoryOrder(_ store: PortStore) async throws {
+        let root = "/fixtures/work/team", ui = root + "/ui"
+        let panel = ui + "/src/panel", tools = root + "/tools"
+        let prefix = root + "-other/api", differentCase = "/fixtures/work/Team/api"
+        let namesake = "/fixtures/other/team"
+        // The grandchild has the first port. Its nearest visible parent is two components up.
+        let paths = [panel, prefix, differentCase, namesake, tools, root, ui]
+        let snapshot = paths.enumerated().map { i, path in
+            row("dir-\(i)", 3101 + i, 201 + i, "node", "project", path)
+        }
+        try await load(snapshot, into: store)
+        let ordered = [root, ui, panel, tools, prefix, differentCase, namesake].map(ListenerGroup.ID.directory)
+        let menuGroups = ListenerGroup.grouped(store.rows)
+        try check(store.visibleGroups.map(\.id) == ordered &&
+                  ListenerGroup.parentsBeforeChildren(menuGroups).map(\.id) == ordered,
+                  "Parent and descendants must stay adjacent in the window and menu, with no synthetic rows")
+        try check(store.visibleGroups.allSatisfy { $0.rows.count == 1 }, "Ordering changed listener counts")
+
+        store.search = "3101"
+        try check(store.visibleGroups.map(\.id) == [.directory(panel)], "Search added a nonmatching ancestor")
+        store.search = ""
+        store.setPort(3105, followed: true)
+        let preferred = [root, tools, ui, panel, prefix, differentCase, namesake].map(ListenerGroup.ID.directory)
+        try check(store.visibleGroups.map(\.id) == preferred, "Followed child should promote its branch together")
+        store.scope = .followed
+        try check(store.visibleGroups.map(\.id) == [.directory(tools)], "Ordering added an unfollowed ancestor")
+        // The menu orders each section separately, after removing followed groups from their categories.
+        let menu = ListenerGroup.grouped(store.rows)
+        let followed = menu.filter { $0.rows.contains(where: store.isFollowed) }
+        let rest = menu.filter { !$0.rows.contains(where: store.isFollowed) }
+        try check(ListenerGroup.parentsBeforeChildren(followed).map(\.id) == [.directory(tools)] &&
+                  ListenerGroup.parentsBeforeChildren(rest).map(\.id) == ordered.filter { $0 != .directory(tools) },
+                  "The menu must keep only followed groups in its Followed section")
+        store.setPort(3105, followed: false)
+        store.scope = .group(.projects)
+    }
+
     @MainActor static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--snapshot-json" {
             FileHandle.standardOutput.write(try Data(contentsOf: fixture))
@@ -57,7 +94,7 @@ private enum DirectoryGroupsTests {
         frontend["applicationPath"] = "/Applications/Test Editor.app"
         var backend = row("api", 19989, 102, "java", "workspace", directory, "::1")
         let other = [row("ui", 9001, 103, "node", "project", child),
-                     row("other", 9002, 104, "java", "directory", namesake)]
+                     row("other", 9000, 104, "java", "project", namesake)]
         try await load([frontend, backend] + other, into: store)
         store.scope = .group(.projects)
         let initial = store.visibleGroups
@@ -108,6 +145,8 @@ private enum DirectoryGroupsTests {
         try check(ListenerGroup.ID(selected) == group.id, "Restart changed selected directory")
         try check(store.visibleGroups.first(where: { $0.id == group.id })?.rows.count == 2,
                   "Different directory evidence kinds split the restarted group")
+        try await testDirectoryOrder(store)
+        print("PASS: macOS flat directory order, component boundaries, search and followed sections")
         print("PASS: macOS directory groups, per-listener details, search, follows and refresh")
     }
 }

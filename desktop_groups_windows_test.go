@@ -68,6 +68,45 @@ func TestDirectoryGroupsUseFullPathAcrossEvidenceKinds(t *testing.T) {
 	}
 }
 
+func TestWindowsFlatDirectoryOrder(t *testing.T) {
+	const project = `D:\code\demo`
+	dir := func(id, path string, port int) snapshotRow {
+		return snapshotRow{ID: id, Port: port, ProjectPath: path, ProjectKind: "project"}
+	}
+	rows := []snapshotRow{
+		dir("unrelated", `C:\other\demo`, 3000),
+		dir("ui", project+`\ui`, 3001),
+		dir("prefix", project+`-ui`, 3002),
+		dir("tools", `d:\code\demo\missing\build\tools`, 3003),
+		dir("case", `D:\code\DEMO\ui`, 3004),
+		dir("build", project+`\missing\build`, 3005),
+		dir("root", project, 3006),
+		{ID: "app", Port: 3007, ProjectPath: `D:\code\demo\app.exe`, ProjectKind: "application"},
+		{ID: "process", Port: 3008, PID: 90, Name: "other"},
+	}
+	check := func(watch []int, search string, want ...string) {
+		t.Helper()
+		groups := groupListeners(rows, nil, watch, search)
+		var got []string
+		for _, group := range groups {
+			if len(group.Members) != 1 {
+				t.Fatalf("ordering changed group %s membership: %v", group.ID, group.Members)
+			}
+			row := rows[group.Members[0]]
+			if group.Followed != slices.Contains(watch, row.Port) {
+				t.Fatalf("ordering changed follow state for %s", group.ID)
+			}
+			got = append(got, row.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("watch %v search %q: got %v, want %v", watch, search, got, want)
+		}
+	}
+	check(nil, "", "unrelated", "root", "ui", "build", "tools", "prefix", "case", "app", "process")
+	check([]int{3003}, "", "root", "build", "tools", "ui", "unrelated", "prefix", "case", "app", "process")
+	check(nil, "3003", "tools") // Never add a parent that did not match.
+}
+
 func TestDesktopCategoryFiltersKeepSearchAndRevealSelections(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
