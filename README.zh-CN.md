@@ -24,9 +24,9 @@
 ---
 
 <p align="center">
-  <img src="docs/portpeek-demo.zh-CN.gif" alt="在 Mac 主窗口和菜单栏弹窗中输入 3000，两处都显示占用该端口的 studio/shop" width="760" />
+  <img src="docs/portpeek-demo.zh-CN.gif" alt="Mac 版 PortPeek 将 studio/shop（端口 3000、5173）和 agency/shop（端口 3001）分成两行。主窗口和菜单栏搜索 3000 都能找到 studio/shop。" width="760" />
   <br />
-  <sub>输入 <code>3000</code> 即可一眼分清占用端口的是 <code>studio/shop</code>，而不是同样叫 <code>shop</code> 的 <code>agency/shop</code>。</sub>
+  <sub>两个项目文件夹都叫 <code>shop</code>。搜 <code>3000</code> 就能看出占用端口的是 <code>studio/shop</code>。点 <code>5173</code> 还能查看同一目录下的另一个进程。</sub>
 </p>
 
 ## 为什么做 PortPeek？

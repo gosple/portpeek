@@ -24,9 +24,9 @@
 ---
 
 <p align="center">
-  <img src="docs/portpeek-demo.gif" alt="Typing 3000 in the Mac window and menu bar preview shows that studio/shop owns the port" width="760" />
+  <img src="docs/portpeek-demo.gif" alt="PortPeek on Mac lists studio/shop (ports 3000 and 5173) and agency/shop (port 3001) separately. Searching for 3000 finds studio/shop in both the main window and the menu bar." width="760" />
   <br />
-  <sub>Search <code>3000</code> and immediately see which copy of <code>shop</code> owns it — <code>studio/shop</code>, not <code>agency/shop</code>.</sub>
+  <sub>Two project folders are named <code>shop</code>. Searching for <code>3000</code> shows that <code>studio/shop</code> is using the port. Select <code>5173</code> to inspect the other process in that folder.</sub>
 </p>
 
 ## Why PortPeek?
