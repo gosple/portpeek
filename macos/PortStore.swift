@@ -49,8 +49,6 @@ struct PortRow: Identifiable, Decodable {
 struct ListenerGroup: Identifiable {
     enum ID: Hashable {
         case directory(String)
-        case directoryBundle(directory: String, bundle: String)
-        case directoryProcess(directory: String, pid: Int)
         case bundle(kind: String, path: String)
         case process(group: RowGroup, pid: Int)
         case listener(String)
@@ -59,19 +57,9 @@ struct ListenerGroup: Identifiable {
             let bundle = row.iconPath
             if row.group == .projects {
                 if let path = row.projectPath, path.hasPrefix("/"), path != "/" {
-                    if row.projectKind == "project" {
-                        self = .directory(path)
-                        return
-                    }
-                    // A workspace or a working directory can be shared by unrelated programs.
-                    if let bundle {
-                        self = .directoryBundle(directory: path, bundle: bundle)
-                        return
-                    }
-                    if row.pid > 0 {
-                        self = .directoryProcess(directory: path, pid: row.pid)
-                        return
-                    }
+                    // Group the reported full path, keeping the evidence and owner on each endpoint.
+                    self = .directory(path)
+                    return
                 }
             } else if let bundle {
                 self = .bundle(kind: row.group == .applications ? "application" : row.projectKind, path: bundle)
@@ -83,7 +71,10 @@ struct ListenerGroup: Identifiable {
 
     let id: ID
     private(set) var rows: [PortRow]
+    private(set) var matchCount = 0
+    private var firstMatch: PortRow?
     var first: PortRow { rows[0] }
+    var preferred: PortRow { firstMatch ?? first }
 
     var ports: [Int] {
         var seen = Set<Int>()
@@ -91,7 +82,11 @@ struct ListenerGroup: Identifiable {
     }
 
     func portSummary(limit: Int) -> String {
-        let ports = ports
+        var ports = ports
+        if let firstMatch, let index = ports.firstIndex(of: firstMatch.port), index > 0 {
+            ports.remove(at: index)
+            ports.insert(firstMatch.port, at: 0)
+        }
         let shown = ports.prefix(limit).map(String.init).joined(separator: AppText.listSeparator)
         return ports.count > limit ? "\(shown) +\(ports.count - limit)" : shown
     }
@@ -108,6 +103,9 @@ struct ListenerGroup: Identifiable {
     }
 
     var location: String {
+        if rows.count > 1, case let .directory(path) = id {
+            return (path as NSString).abbreviatingWithTildeInPath
+        }
         if rows.count > 1, first.group == .processes, first.projectKind != "forwarder",
            case let .bundle(_, path) = id {
             return (path as NSString).abbreviatingWithTildeInPath
@@ -115,19 +113,32 @@ struct ListenerGroup: Identifiable {
         return first.location
     }
 
-    static func grouped(_ rows: [PortRow]) -> [ListenerGroup] {
+    static func grouped(_ rows: [PortRow], matching term: String = "") -> [ListenerGroup] {
         var groups = [ListenerGroup]()
         var indices = [ID: Int]()
         for row in rows {
             let id = ID(row)
-            if let index = indices[id] {
-                groups[index].rows.append(row)
+            let matches = term.isEmpty || row.matches(term)
+            // Searching a directory finds the group and opens the matching endpoint,
+            // while leaving its other listeners available in the selector.
+            if !matches {
+                guard case .directory = id else { continue }
+            }
+            let index: Int
+            if let existing = indices[id] {
+                index = existing
             } else {
-                indices[id] = groups.count
-                groups.append(ListenerGroup(id: id, rows: [row]))
+                index = groups.count
+                indices[id] = index
+                groups.append(ListenerGroup(id: id, rows: []))
+            }
+            groups[index].rows.append(row)
+            if matches {
+                groups[index].matchCount += 1
+                if !term.isEmpty && groups[index].firstMatch == nil { groups[index].firstMatch = row }
             }
         }
-        return groups
+        return term.isEmpty ? groups : groups.filter { $0.matchCount > 0 }
     }
 }
 
@@ -192,7 +203,7 @@ final class PortStore: ObservableObject {
     @Published private(set) var followedPorts: Set<Int>
     @Published private var icons: [String: NSImage] = [:]
     @Published var selectedID: String?
-    @Published var search = "" { didSet { selectVisibleRow() } }
+    @Published var search = "" { didSet { selectVisibleRow(requireMatch: true) } }
     @Published var scope: ListScope = .all { didSet { selectVisibleRow() } }
     @Published private(set) var loading = false
     @Published private(set) var errorMessage: String?
@@ -299,21 +310,21 @@ final class PortStore: ObservableObject {
         }
     }
 
-    func rows(matching term: String) -> [PortRow] {
-        term.isEmpty ? rows : rows.filter { $0.matches(term) }
+    var visibleGroups: [ListenerGroup] {
+        let candidates = activeScope == .all ? rows : rows.filter(scopeIncludes)
+        return ListenerGroup.grouped(candidates, matching: searchTerm)
     }
 
-    var visibleRows: [PortRow] {
-        if activeScope == .all { return rows(matching: searchTerm) }
-        return rows.filter(scopeIncludes)
-    }
-
-    private func selectVisibleRow(preferredGroup: ListenerGroup.ID? = nil) {
-        let visible = visibleRows
-        if !visible.contains(where: { $0.id == selectedID }) {
-            let sibling = preferredGroup.flatMap { id in visible.first { ListenerGroup.ID($0) == id } }
-            selectedID = sibling?.id ?? visible.first?.id
+    private func selectVisibleRow(preferredGroup: ListenerGroup.ID? = nil, requireMatch: Bool = false) {
+        let groups = visibleGroups
+        for group in groups {
+            if let row = group.rows.first(where: { $0.id == selectedID }) {
+                if requireMatch && !row.matches(searchTerm) { selectedID = group.preferred.id }
+                return
+            }
         }
+        let siblingGroup = preferredGroup.flatMap { id in groups.first { $0.id == id } }
+        selectedID = (siblingGroup ?? groups.first)?.preferred.id
     }
 
     func showInWindow(_ row: PortRow) {

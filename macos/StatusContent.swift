@@ -13,7 +13,7 @@ struct StatusContent: View {
 
     var body: some View {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = store.rows(matching: term)
+        let groups = ListenerGroup.grouped(store.rows, matching: term)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage)
@@ -36,7 +36,7 @@ struct StatusContent: View {
                             .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                     } else {
                         if let error = store.errorMessage { StaleNotice(message: error) }
-                        if matches.isEmpty {
+                        if groups.isEmpty {
                             VStack(spacing: 8) {
                                 Text("No matching listeners").foregroundStyle(PortTheme.muted)
                                 Button("Clear search") { search = ""; searching = true }
@@ -44,7 +44,7 @@ struct StatusContent: View {
                             }
                             .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                         } else {
-                            sections(for: matches, isSearching: !term.isEmpty)
+                            sections(for: groups, isSearching: !term.isEmpty)
                         }
                     }
                 }
@@ -58,7 +58,8 @@ struct StatusContent: View {
                 }
                 .foregroundStyle(PortTheme.accent)
                 if !store.rows.isEmpty {
-                    Text(verbatim: term.isEmpty ? AppText.listeners(matches.count) : AppText.matches(matches.count))
+                    Text(verbatim: term.isEmpty ? AppText.listeners(store.rows.count) :
+                        AppText.matches(groups.reduce(0) { $0 + $1.matchCount }))
                         .monospacedDigit().font(.caption).foregroundStyle(PortTheme.muted)
                 }
                 Spacer()
@@ -80,8 +81,7 @@ struct StatusContent: View {
         }
     }
 
-    private func sections(for rows: [PortRow], isSearching: Bool) -> some View {
-        let groups = ListenerGroup.grouped(rows)
+    private func sections(for groups: [ListenerGroup], isSearching: Bool) -> some View {
         let followed = groups.filter { $0.rows.contains(where: store.isFollowed) }
         let followedIDs = Set(followed.map(\.id))
         return LazyVStack(alignment: .leading, spacing: 0) {
@@ -115,7 +115,7 @@ struct StatusContent: View {
                 .padding(.top, 11)
                 .padding(.bottom, 3)
             ForEach(groups) { group in
-                PreviewPortRow(group: group, icon: store.icon(for: group)) { openWindow(group.first) }
+                PreviewPortRow(group: group, icon: store.icon(for: group)) { openWindow(group.preferred) }
                     .listenerFollowMenu(for: group.first, ports: group.ports, store: store)
             }
         }

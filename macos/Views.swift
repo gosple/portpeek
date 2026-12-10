@@ -196,7 +196,7 @@ struct WindowContent: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        let rows = store.visibleRows
+        let groups = store.visibleGroups
         let showingFollowed = store.activeScope == .followed
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -239,16 +239,16 @@ struct WindowContent: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if (rows.isEmpty && store.loading) ||
+                        } else if (groups.isEmpty && store.loading) ||
                                     (store.rows.isEmpty && (!showingFollowed || store.errorMessage != nil)) {
                             SnapshotState(store: store)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if showingFollowed && rows.isEmpty {
+                        } else if showingFollowed && groups.isEmpty {
                             Label(store.errorMessage == nil ? noFollowedPortsMessage : String(localized: "No followed listeners in the last results"),
                                   systemImage: "star")
                                 .foregroundStyle(PortTheme.muted)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if rows.isEmpty {
+                        } else if groups.isEmpty {
                             VStack(spacing: 9) {
                                 Image(systemName: "magnifyingglass").font(.title2).accessibilityHidden(true)
                                 Text(store.search.isEmpty ? String(localized: "No listeners in this category") : String(localized: "No matching listeners"))
@@ -259,7 +259,7 @@ struct WindowContent: View {
                             .foregroundStyle(PortTheme.muted)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            ListenerResults(store: store, rows: rows, wide: wide)
+                            ListenerResults(store: store, groups: groups, wide: wide)
                                 // Recreate the native table when its filter and selection change together.
                                 .id(ListFilter(scope: store.activeScope, search: store.search))
                         }
@@ -418,18 +418,18 @@ private enum ListenerColumns {
 @MainActor
 private struct ListenerResults: View {
     @ObservedObject var store: PortStore
-    let rows: [PortRow]
+    let groups: [ListenerGroup]
     let wide: Bool
 
     var body: some View {
-        let groups = ListenerGroup.grouped(rows)
-        let selected = rows.first { $0.id == store.selectedID }
-        let selectedGroupID = selected.map { ListenerGroup.ID($0) }
+        let selectedGroup = groups.first { group in group.rows.contains { $0.id == store.selectedID } }
+        let selected = selectedGroup?.rows.first { $0.id == store.selectedID }
+        let selectedGroupID = selectedGroup?.id
         let selection = Binding<ListenerGroup.ID?>(
             get: { selectedGroupID },
             set: { id in
                 guard id != selectedGroupID, let group = groups.first(where: { $0.id == id }) else { return }
-                store.selectedID = group.first.id
+                store.selectedID = group.preferred.id
             }
         )
 
@@ -476,7 +476,7 @@ private struct ListenerResults: View {
                 .onAppear(perform: scrollToSelection)
                 .onChange(of: selectedGroupID) { _ in scrollToSelection() }
             }
-            if let selected, let group = groups.first(where: { $0.id == selectedGroupID }) {
+            if let selected, let group = selectedGroup {
                 Rectangle().fill(PortTheme.line).frame(height: 1)
                 if group.rows.count > 1 {
                     ListenerSelector(group: group, store: store)

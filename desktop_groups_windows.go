@@ -58,6 +58,9 @@ type desktopListenerGroup struct {
 }
 
 func listenerGroupPath(r snapshotRow) string {
+	if dir := rowWatchTarget(r); dir != "" {
+		return dir
+	}
 	// Windows supplies ApplicationPath only for a verified bundled helper.
 	// ProjectPath always retains the executable that actually owns the socket.
 	if r.ProjectKind == "executable" && filepath.IsAbs(r.ApplicationPath) {
@@ -75,13 +78,9 @@ func listenerGroupID(r snapshotRow) string {
 		volume := filepath.VolumeName(path)
 		path = strings.ToLower(volume) + path[len(volume):]
 		if dir != "" {
-			if r.ProjectKind == "project" {
-				return "project/" + path
-			}
-			// A script directory, workspace or cwd can host unrelated programs.
-			if r.PID > 0 {
-				return fmt.Sprintf("directory/%d/%s", r.PID, path)
-			}
+			// A directory can contain independent services. Their endpoints
+			// and process identities remain separate in the group's details.
+			return "directory/" + path
 		} else if r.ProjectKind == "executable" || r.ProjectKind == "application" {
 			if groupCategory(r) == listenerProcesses {
 				if r.PID > 0 {

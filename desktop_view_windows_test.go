@@ -517,7 +517,9 @@ func testDesktopRowWatchMenus(t *testing.T, shell *desktopShell, chooseRowAction
 	for i := range many {
 		many[i] = original[0]
 		many[i].ID = fmt.Sprint(i)
-		many[i].PID = 1000 + i // Different process groups exercise list scrolling.
+		// Each folder contributes one row to the scrolling fixture.
+		many[i].ProjectPath = filepath.Join(original[0].ProjectPath, fmt.Sprint(i))
+		many[i].PID = 1000 + i
 	}
 	v.setSnapshot(many, nil, false)
 	v.selectIndex(70)

@@ -28,18 +28,43 @@ func TestWindowsListenerGroupsUseVerifiedSourceOrProcess(t *testing.T) {
 	}
 	groups := groupListeners(rows, nil, []int{5001}, "")
 	processes := slices.IndexFunc(groups, func(g desktopListenerGroup) bool { return g.Category == listenerProcesses })
-	if len(groups) != 9 || processes < 0 || !groups[processes].Followed || groups[processes].Title != "server.exe" || !slices.Equal(groups[processes].Members, []int{7, 8}) {
+	if len(groups) != 8 || processes < 0 || !groups[processes].Followed || groups[processes].Title != "server.exe" || !slices.Equal(groups[processes].Members, []int{7, 8}) {
 		t.Fatalf("unexpected group membership or priority: %+v", groups)
 	}
-	for _, pair := range [][2]int{{0, 1}, {4, 5}, {7, 8}} {
+	for _, pair := range [][2]int{{0, 1}, {2, 3}, {4, 5}, {7, 8}} {
 		if listenerGroupID(rows[pair[0]]) != listenerGroupID(rows[pair[1]]) {
-			t.Errorf("%v should have one verified owner", pair)
+			t.Errorf("%v should share a directory, application or process group", pair)
 		}
 	}
-	for _, pair := range [][2]int{{2, 3}, {4, 6}, {7, 9}, {10, 11}} {
+	for _, pair := range [][2]int{{0, 2}, {4, 6}, {7, 9}, {10, 11}} {
 		if listenerGroupID(rows[pair[0]]) == listenerGroupID(rows[pair[1]]) {
 			t.Errorf("%v lacks a common project, executable, or process", pair)
 		}
+	}
+}
+
+func TestDirectoryGroupsUseFullPathAcrossEvidenceKinds(t *testing.T) {
+	const root = `D:\projects\demo`
+	rows := []snapshotRow{
+		{ID: "frontend", PID: 10, Name: "node.exe", Port: 8899, Address: "127.0.0.1", ProjectKind: "workspace", ProjectPath: root, RuntimeIcon: "node"},
+		{ID: "backend", PID: 11, Name: "java.exe", Port: 19989, Address: "127.0.0.1", ProjectKind: "script", ProjectPath: `d:/projects/demo/`, RuntimeIcon: "java"},
+		{ID: "project", PID: 12, Port: 3000, ProjectKind: "project", ProjectPath: root},
+		{ID: "cwd", PID: -1, Port: 3001, ProjectKind: "directory", ProjectPath: root},
+		{ID: "nested", PID: 10, Port: 3002, ProjectKind: "project", ProjectPath: root + `\ui`},
+		{ID: "namesake", PID: 10, Port: 3003, ProjectKind: "workspace", ProjectPath: `D:\other\demo`},
+	}
+	groups := groupListeners(rows, nil, nil, "")
+	if len(groups) != 3 {
+		t.Fatalf("expected three distinct directories, got %d", len(groups))
+	}
+	at := slices.IndexFunc(groups, func(g desktopListenerGroup) bool { return g.contains(rows, "frontend") })
+	if at < 0 {
+		t.Fatal("missing frontend")
+	}
+	g := groups[at]
+	if g.Category != listenerDirectories || g.Path != root || !slices.Equal(g.Members, []int{0, 1, 2, 3}) ||
+		!slices.Equal(g.Ports, []int{3000, 3001, 8899, 19989}) || g.processIcon != (listenerIconSource{}) {
+		t.Fatalf("incorrect directory group: %+v", g)
 	}
 }
 
