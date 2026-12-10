@@ -288,19 +288,28 @@ func showViewControl(hwnd win.HWND, visible bool) {
 
 func (v *desktopView) switchPage(all bool, preferred string) {
 	if all != v.all {
+		// Showing controls and resizing report columns can paint synchronously.
+		// Hold the whole page until the new rows and details have their final
+		// bounds. WM_SETREDRAW(TRUE) would also show a previously hidden window.
+		if win.IsWindowVisible(v.parent) {
+			win.SendMessage(v.parent, win.WM_SETREDRAW, 0, 0)
+			defer func() {
+				win.SendMessage(v.parent, win.WM_SETREDRAW, 1, 0)
+				win.RedrawWindow(v.parent, nil, 0, win.RDW_INVALIDATE|win.RDW_ERASE|win.RDW_FRAME|win.RDW_ALLCHILDREN)
+			}()
+		}
 		// Synchronous notifications and paints must not use the previous page's
 		// displayed indices against the new page's data.
 		v.visible = v.visible[:0]
 	}
 	v.all = all
-	win.SendMessage(v.allTab, win.BM_SETCHECK, uintptr(win.BST_UNCHECKED), 0)
-	win.SendMessage(v.monitorTab, win.BM_SETCHECK, uintptr(win.BST_UNCHECKED), 0)
-	active := v.monitorTab
+	active, inactive := v.monitorTab, v.allTab
 	titles := []string{tr("Followed item", "关注项"), tr("Status", "状态"), tr("Listener / process", "监听与占用者"), ""}
 	if all {
-		active = v.allTab
+		active, inactive = v.allTab, v.monitorTab
 		titles = []string{tr("Project or source", "项目或来源"), tr("Port", "端口"), tr("Listening address", "监听地址"), tr("Process / PID", "进程 / PID")}
 	}
+	win.SendMessage(inactive, win.BM_SETCHECK, uintptr(win.BST_UNCHECKED), 0)
 	win.SendMessage(active, win.BM_SETCHECK, uintptr(win.BST_CHECKED), 0)
 	for i, title := range titles {
 		column := win.LVCOLUMN{Mask: win.LVCF_TEXT, PszText: viewUTF16(title)}
@@ -310,7 +319,7 @@ func (v *desktopView) switchPage(all bool, preferred string) {
 	for _, tab := range v.categoryTabs {
 		showViewControl(tab, all)
 	}
-	for _, control := range []win.HWND{v.portInput, v.addPort, v.removeWatch} {
+	for _, control := range []win.HWND{v.portInput, v.addPort} {
 		showViewControl(control, !all)
 	}
 	v.updateWatchButton()
@@ -415,9 +424,8 @@ func (v *desktopView) rebuild(preferred string) {
 	v.updating = false
 	win.SendMessage(v.list, win.WM_SETREDRAW, 1, 0)
 	win.InvalidateRect(v.list, nil, true)
-	v.resize()
 	v.updateStatus()
-	v.updateDetail(true)
+	v.updateDetail(true) // Lays out the list and details together.
 	if restoreTop >= 0 {
 		win.SendMessage(v.list, win.LVM_ENSUREVISIBLE, uintptr(restoreTop), 0)
 		var bounds win.RECT
@@ -526,7 +534,9 @@ func (v *desktopView) command(wParam, lParam uintptr) {
 		}
 		switch uint16(wParam) {
 		case viewMonitorID:
-			v.switchPage(false, "")
+			if v.all {
+				v.switchPage(false, "")
+			}
 			if len(v.items) == 0 {
 				win.SetFocus(v.portInput)
 			} else {
@@ -534,7 +544,9 @@ func (v *desktopView) command(wParam, lParam uintptr) {
 			}
 			return
 		case viewAllID:
-			v.switchPage(true, "")
+			if !v.all {
+				v.switchPage(true, "")
+			}
 			win.SetFocus(v.search)
 			return
 		case viewAddPortID:

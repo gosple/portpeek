@@ -332,7 +332,9 @@ func paintButton(hwnd win.HWND, dc win.HDC, dark bool) {
 			fg = p.Red
 		}
 	}
-	if pressed && enabled {
+	// Keep the page tabs on their navigation palette through mouse-down.
+	// Switching to the action button accent until release produces a flash.
+	if pressed && enabled && id != viewMonitorID && id != viewAllID {
 		bg, border, fg = p.Selected, p.Accent, p.Accent
 	}
 	if !enabled {

@@ -318,6 +318,20 @@ func testDesktopWindowAndTray(t *testing.T) {
 		const lvmGetItemCount = win.LVM_FIRST + 4
 		return win.IsWindowVisible(hwnd) && list != 0 && win.SendMessage(list, lvmGetItemCount, 0, 0) == 3
 	})
+	// A single list paint can still expose a half-updated page if the main
+	// window presents its background and child controls independently.
+	if win.GetWindowLong(hwnd, win.GWL_EXSTYLE)&win.WS_EX_COMPOSITED == 0 {
+		t.Fatal("main window does not buffer its child controls together")
+	}
+	for _, id := range []int32{viewAllID, viewMonitorID} {
+		tab := win.GetDlgItem(hwnd, id)
+		win.SendMessage(tab, win.BM_CLICK, 0, 0)
+		if win.SendMessage(tab, win.BM_GETCHECK, 0, 0) != win.BST_CHECKED ||
+			win.IsWindowVisible(win.GetDlgItem(hwnd, viewSearchID)) != (id == viewAllID) ||
+			win.IsWindowVisible(win.GetDlgItem(hwnd, viewPortInputID)) != (id == viewMonitorID) {
+			t.Fatalf("tab %d did not reveal its page", id)
+		}
+	}
 	win.PostMessage(hwnd, win.WM_CLOSE, 0, 0)
 	wait("close hides window in tray", func() bool { return win.GetWindowThreadProcessId(hwnd, nil) == threadID && !win.IsWindowVisible(hwnd) })
 	if err := runDesktopInstance(className, `Software\`+className, desktopFixtureRows); err != nil {
