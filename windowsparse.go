@@ -218,7 +218,7 @@ func windowsOwnerMatches(created, started, readStarted int64) bool {
 	return created%ticksPerSecond == 0 && started-created < ticksPerSecond && started < readStarted
 }
 
-func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string) (windowsLaunch, bool), verifyExe func(string) (string, bool)) ([]listener, error) {
+func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string, int, int64) (windowsLaunch, bool), verifyExe func(string) (string, bool)) ([]listener, error) {
 	header, details, _ := bytes.Cut(output, []byte{'\n'})
 	header = bytes.TrimSpace(header)
 	var sockets []struct {
@@ -279,7 +279,7 @@ func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string
 				row.forwarder = true
 			}
 			if p.Line != "" && p.Name != "" && !p.Denied {
-				p.launch, p.Denied = verify(p.Name, p.Line)
+				p.launch, p.Denied = verify(p.Name, p.Line, row.pid, p.Started)
 				p.Line = "" // Several sockets can belong to the same process.
 			}
 			if p.Exe != "" && p.launch.script == "" && !row.forwarder {

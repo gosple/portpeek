@@ -37,12 +37,20 @@ func unixRuntime(executable string) string {
 }
 
 func unixEntryArgument(runtime string, argv []string) string {
+	return unixEntryArgumentAt(runtime, argv, "")
+}
+
+func unixEntryArgumentAt(runtime string, argv []string, cwd string) string {
 	if runtime == "" || len(argv) < 2 {
 		return ""
 	}
 	args := argv[1:]
 	if runtime == "java" {
 		args = javaJarArgs(args)
+		// Only the target process's working directory can anchor a relative JAR.
+		if len(args) > 0 && filepath.IsAbs(cwd) && relativeJavaJar(args[0]) {
+			return filepath.Join(cwd, args[0])
+		}
 	}
 	for len(args) > 0 && runtime != "java" {
 		arg := args[0]

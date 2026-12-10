@@ -47,6 +47,29 @@ func TestWindowsJavaJarMatchesWatchedProjectTree(t *testing.T) {
 	}
 }
 
+func TestFolderWatchIncludesRelativeJarAndFrontend(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{".git", ".local/run"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(root)
+	for _, file := range []string{".local/run/server.jar", "serve-dist.cjs", "java.exe"} {
+		if err := os.WriteFile(file, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backend := javaListenerForOwner(t, filepath.Join(root, "java.exe"), os.Getpid(), currentOwnerTicks(t), "-jar", `.local\run\server.jar`)
+	front := snapshotRows([]listener{{port: 8899, name: "node.exe", pid: 42, script: filepath.Join(root, "serve-dist.cjs")}})[0]
+	v := desktopView{watched: []string{root}, rows: []snapshotRow{front, backend}, lastRead: time.Now()}
+	items := v.monitorItems()
+	if len(items) != 1 || items[0].StatusKind != "listening" || !strings.Contains(items[0].Summary, "TCP 8080, 8899") ||
+		!strings.Contains(items[0].Endpoints, "java.exe") || !strings.Contains(items[0].Endpoints, "node.exe") {
+		t.Fatalf("folder watch lost one of the services: %+v", items)
+	}
+}
+
 func TestMonitorPortsFoldersAndOwnerChanges(t *testing.T) {
 	previous := uiLanguage
 	uiLanguage = "en"

@@ -65,7 +65,7 @@ func TestWindowsVerifiesOnlyAbsoluteLocalScript(t *testing.T) {
 		}
 		for _, entry := range []string{file, "server.js", filepath.Join(dir, "missing.js")} {
 			line := windows.ComposeCommandLine([]string{`C:\Program Files\nodejs\node.exe`, entry})
-			launch, denied := windowsVerifiedLaunch("node.exe", line)
+			launch, denied := windowsVerifiedLaunch("node.exe", line, 0, 0)
 			got := launch.script
 			if denied || entry == file && !strings.EqualFold(got, file) || entry != file && got != "" {
 				t.Errorf("%q -> (%q, denied=%v)", entry, got, denied)
@@ -119,7 +119,7 @@ function Get-CimInstance($ClassName, $Namespace, $Filter, $Property) {
 		t.Fatalf("mocked provider query: %v, %s", err, warnings.String())
 	}
 	var launches []string
-	rows, err := parseWindowsQuery(output, 0, func(_, line string) (windowsLaunch, bool) {
+	rows, err := parseWindowsQuery(output, 0, func(_, line string, _ int, _ int64) (windowsLaunch, bool) {
 		launches = append(launches, line)
 		return windowsLaunch{script: line}, false
 	}, func(file string) (string, bool) { return file, false })

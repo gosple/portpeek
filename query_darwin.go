@@ -157,7 +157,7 @@ func readDarwinEvidence(row *listener, listedAfter time.Time) {
 	row.appPath = darwinApplication(row.exePath)
 	if runtime := unixRuntime(row.exePath); !row.forwarder && runtime != "" {
 		if argv, err := p.CmdlineSlice(); err == nil {
-			script, denied := verifiedUnixEntry(unixEntryArgument(runtime, argv))
+			script, denied := verifiedUnixEntry(unixEntryArgumentAt(runtime, argv, row.cwd))
 			row.script = script
 			row.denied = row.denied || denied
 		}

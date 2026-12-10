@@ -37,7 +37,7 @@
 | --- | --- | --- |
 | **展示信息** | `node`、PID、监听地址 | **项目目录** + 端口 + 进程 + PID |
 | **同名仓库区分** | 一堆无法区分的 `node` 进程 | 同名时自动补全上级目录（如 `studio/shop` vs `agency/shop`） |
-| **可信依据** | 无 | **明确给出判断依据**（工作目录、`package.json`、绝对脚本/JAR 路径） |
+| **可信依据** | 无 | **明确给出判断依据**（工作目录、`package.json`、核实后的脚本或 JAR 路径） |
 | **安全性** | 需人工核对后手动操作 | **100% 只读查询**，不修改系统状态、不自动杀进程 |
 | **使用形态** | 各平台参数不统一的命令行 | **Mac 菜单栏应用**、**Windows 托盘应用**、**全平台终端 TUI 与 CLI** |
 
@@ -127,9 +127,9 @@ portpeek 3000
 
 | 系统 | 底层机制与核查方式 |
 | --- | --- |
-| **macOS** | 调用系统自带的 `lsof` 枚举监听，核对工作目录、绝对路径启动的 Node/Python 脚本或 Java JAR，以及系统报告的 `.app` 或程序文件。 |
+| **macOS** | 用系统自带的 `lsof` 枚举监听，核对工作目录、Node/Python 脚本的绝对路径、Java JAR 和应用程序。可按 Java 进程的工作目录解析相对 JAR 路径。 |
 | **Linux** | 读取当前网络命名空间的 `/proc/net/tcp` 与 `tcp6`，核对持有套接字的进程与工作目录；挂载视图和根目录一致时进一步核实绝对启动文件。 |
-| **Windows** | 通过系统自带的 Windows PowerShell 查询监听表与进程信息，核实 Node/Python 脚本、Java 通过 `-jar` 启动的 JAR 的本地绝对路径，以及程序文件位置。 |
+| **Windows** | 通过 Windows PowerShell 查询监听表与进程信息，核实程序文件、Node/Python 脚本的本地绝对路径及 Java JAR。遇到 `java -jar target\app.jar` 这类相对路径时，先核对进程身份，再读取该进程的工作目录。 |
 
 <details>
 <summary><strong>判断依据边界与已知限制</strong></summary>

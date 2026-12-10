@@ -38,9 +38,9 @@ func TestWindowsSnapshotPreservesSocketsAndOwnership(t *testing.T) {
 		`{"pid":42,"name":"com.docker.backend.exe"}`, `{"pid":43,"name":"new.exe","started":11}`, `{"pid":44,"name"`}
 	verified := 0
 	rows, err := parseWindowsQuery([]byte(strings.Join(lines, "\r\n")), 0,
-		func(name, line string) (windowsLaunch, bool) {
+		func(name, line string, pid int, started int64) (windowsLaunch, bool) {
 			verified++
-			if name != "node.exe" || line != "sample" {
+			if name != "node.exe" || line != "sample" || pid != 12 || started != 0 {
 				t.Fatalf("unexpected metadata %q %q", name, line)
 			}
 			return windowsLaunch{script: `D:\p\server.js`}, false
@@ -116,7 +116,7 @@ func TestWindowsProgramFileIsSeparateFromProject(t *testing.T) {
 	input := []byte("[{\"address\":\"::1\",\"port\":3000,\"pid\":11},{\"address\":\"127.0.0.1\",\"port\":3000,\"pid\":11}]\n" +
 		`{"pid":11,"name":"node.exe","line":"node.exe server.js","exe":"C:\\Program Files\\nodejs\\node.exe"}`)
 	count := 0
-	rows, err := parseWindowsQuery(input, 0, func(string, string) (windowsLaunch, bool) { return windowsLaunch{}, false },
+	rows, err := parseWindowsQuery(input, 0, func(string, string, int, int64) (windowsLaunch, bool) { return windowsLaunch{}, false },
 		func(path string) (string, bool) {
 			count++
 			if path != program {

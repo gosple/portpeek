@@ -27,7 +27,7 @@ func TestWindowsViteLaunchAttribution(t *testing.T) {
 	launch := func(t *testing.T, args ...string) windowsLaunch {
 		t.Helper()
 		line := windows.ComposeCommandLine(append([]string{`C:\Program Files\nodejs\node.exe`}, args...))
-		got, denied := windowsVerifiedLaunch("node.exe", line)
+		got, denied := windowsVerifiedLaunch("node.exe", line, 0, 0)
 		if denied {
 			t.Fatalf("unexpected access denial for %q", args)
 		}

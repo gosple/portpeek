@@ -146,16 +146,30 @@ func queryWindows(parent context.Context, port int) ([]listener, error) {
 	return parseWindowsQuery(output, port, windowsVerifiedLaunch, windowsVerifiedLocalFile)
 }
 
-func windowsVerifiedLaunch(name, line string) (windowsLaunch, bool) {
+func windowsVerifiedLaunch(name, line string, pid int, started int64) (windowsLaunch, bool) {
 	args, err := windows.DecomposeCommandLine(line)
 	if err != nil {
 		return windowsLaunch{}, false
+	}
+	// Only an actual relative -jar operand justifies reading the owner's cwd.
+	// Never use PortPeek's own directory or attribute the cwd by itself.
+	verifyFile := windowsVerifiedLocalFile
+	if len(args) > 1 && windowsRuntime(name) == "java" {
+		jar := javaJarArgs(args[1:])
+		if len(jar) > 0 && relativeJavaJar(filepath.ToSlash(jar[0])) && filepath.IsLocal(jar[0]) {
+			dir, err := windowsProcessDirectory(pid, started)
+			if err != nil || !filepath.IsAbs(dir) || len(filepath.VolumeName(dir)) != 2 {
+				return windowsLaunch{}, errors.Is(err, windows.ERROR_ACCESS_DENIED)
+			}
+			jar[0] = filepath.Join(dir, jar[0])
+			verifyFile = windowsVerifiedRelativeJar
+		}
 	}
 	launch := windowsLaunchArguments(name, args)
 	if launch.script == "" {
 		return windowsLaunch{}, false
 	}
-	if file, denied := windowsVerifiedLocalFile(launch.script); file == "" {
+	if file, denied := verifyFile(launch.script); file == "" {
 		return windowsLaunch{}, denied
 	}
 	if launch.packageDir != "" {
@@ -172,17 +186,44 @@ func windowsVerifiedLaunch(name, line string) (windowsLaunch, bool) {
 	return launch, false
 }
 
-func windowsVerifiedLocalFile(file string) (string, bool) {
+func windowsLocalDrive(file string) bool {
 	if len(file) < 4 || !isDriveLetter(file[0]) || file[1] != ':' || file[2] != '\\' {
-		return "", false
+		return false
 	}
 	root, err := windows.UTF16PtrFromString(file[:3])
 	if err != nil {
-		return "", false
+		return false
 	}
 	switch windows.GetDriveType(root) {
 	case windows.DRIVE_FIXED, windows.DRIVE_REMOVABLE, windows.DRIVE_CDROM, windows.DRIVE_RAMDISK:
-	default:
+		return true
+	}
+	return false
+}
+
+// A junction in a relative launch path can point outside the apparent
+// repository or onto a network share. Check each component before descending.
+func windowsVerifiedRelativeJar(file string) (string, bool) {
+	if !windowsLocalDrive(file) {
+		return "", false
+	}
+	for i := 3; i <= len(file); i++ {
+		if i < len(file) && file[i] != '\\' {
+			continue
+		}
+		info, err := os.Lstat(file[:i])
+		if err != nil {
+			return "", os.IsPermission(err)
+		}
+		if i == len(file) && !info.Mode().IsRegular() || i < len(file) && !info.IsDir() {
+			return "", false
+		}
+	}
+	return file, false
+}
+
+func windowsVerifiedLocalFile(file string) (string, bool) {
+	if !windowsLocalDrive(file) {
 		return "", false
 	}
 	info, err := os.Stat(file)

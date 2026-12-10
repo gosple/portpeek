@@ -37,7 +37,7 @@ When you run `agency/shop` and `studio/shop` at the same time, standard port too
 | --- | --- | --- |
 | **What you see** | `node`, `PID`, raw address | **Project folder** + port + process + PID |
 | **Same-named repos** | Indistinguishable `node` processes | Disambiguates with parent folder (e.g. `studio/shop` vs `agency/shop`) |
-| **Why it matched** | None | **Verifiable evidence** (CWD, `package.json`, absolute script/JAR path) |
+| **Why it matched** | None | **Verifiable evidence** (working directory, `package.json`, verified script or JAR path) |
 | **Safety** | Manual inspection | **100% read-only** — inspects sockets without modifying or killing processes |
 | **Form factor** | Platform-specific CLI flags | **macOS Menu Bar App**, **Windows Tray App**, **Cross-platform TUI & CLI** |
 
@@ -127,9 +127,9 @@ For complete desktop workflows, theme settings, following parent folders, and ke
 
 | Platform | Inspection Mechanism |
 | --- | --- |
-| **macOS** | Built-in `lsof` — inspects working directories, absolute Node/Python scripts or Java JARs, and system `.app` bundles / executables. |
+| **macOS** | Uses the built-in `lsof` to list listeners and checks working directories, absolute Node/Python script paths, Java JARs, app bundles and executables. Relative JAR paths resolve against the Java process's working directory. |
 | **Linux** | `/proc/net/tcp` & `tcp6` — resolves socket-holding PIDs and working directories in the current network namespace, verifying absolute launch files when mount views match. |
-| **Windows** | Built-in Windows PowerShell queries listening sockets and verifies executable locations and absolute local launch paths for Node/Python scripts and Java applications started with `-jar`. |
+| **Windows** | Uses Windows PowerShell to list listeners and their owners. PortPeek checks executables, absolute local Node/Python script paths and Java JARs. For a relative path such as `java -jar target\app.jar`, it checks the process identity before reading that process's working directory. |
 
 <details>
 <summary><strong>Honest boundaries &amp; known limitations</strong></summary>
