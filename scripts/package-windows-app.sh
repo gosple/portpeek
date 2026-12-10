@@ -19,6 +19,8 @@ mkdir "$stage/src" "$stage/release"
 # Go automatically links every matching .syso in the package directory,
 # including during a simultaneous CLI build. Isolate the GUI resources.
 cp "$root"/*.go "$root/go.mod" "$root/go.sum" "$root/VERSION" "$stage/src/"
+mkdir -p "$stage/src/assets/runtime-icons"
+cp "$root"/assets/runtime-icons/*.png "$stage/src/assets/runtime-icons/"
 GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) \
     go -C "$root/windows/tools" run -mod=readonly github.com/tc-hib/go-winres make \
         --in "$root/windows/winres.json" --arch amd64,arm64 --out "$stage/src/rsrc" \

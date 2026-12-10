@@ -35,9 +35,10 @@ function UtcTicks($date) {
     if ($date -and $date.Year -ge 1970) { $date.ToUniversalTime().Ticks } else { 0 }
 }
 try {
+    $readStarted = [DateTime]::UtcNow.Ticks
     $sockets = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter '__SOCKET_FILTER__')
     $rows = @(foreach ($s in $sockets) {
-        @{address = $s.LocalAddress; port = $s.LocalPort; pid = $s.OwningProcess; created = UtcTicks $s.CreationTime}
+        @{address = $s.LocalAddress; port = $s.LocalPort; pid = $s.OwningProcess; created = UtcTicks $s.CreationTime; readStarted = $readStarted}
     })
     [Console]::WriteLine((ConvertTo-Json -InputObject $rows -Compress))
 } catch {
@@ -47,37 +48,60 @@ try {
     [Console]::WriteLine((ConvertTo-Json -InputObject @{listError = $reason} -Compress))
     exit 1
 }
-function ReadOwners($ids) {
-    $filter = ($ids | ForEach-Object { "ProcessId = $_" }) -join ' OR '
-    $processes = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId,Name,ExecutablePath,CommandLine,CreationDate)
+$runtimes = @{}
+function ReadOwners($ids, $launch) {
+    if ($launch) {
+        $properties = 'ProcessId','Name','CreationDate','CommandLine'
+        # Restrict the provider query by the previously observed name as well as PID.
+        $filter = ($ids | ForEach-Object { "(ProcessId = $_ AND Name = '$($runtimes[[int]$_].name)')" }) -join ' OR '
+    } else {
+        $properties = 'ProcessId','ParentProcessId','Name','CreationDate','ExecutablePath'
+        $filter = ($ids | ForEach-Object { "ProcessId = $_" }) -join ' OR '
+    }
+    $processes = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property $properties)
     foreach ($p in $processes) {
-        $detail = @{pid = $p.ProcessId; name = $p.Name; exe = $p.ExecutablePath; started = UtcTicks $p.CreationDate}
-        if ($p.Name -match '^(node|pythonw?(3(\.[0-9]+)?)?)\.exe$') {
+        if ($launch) {
+            $detail = $runtimes[[int]$p.ProcessId]
+            if (!$detail -or $detail.name -ne $p.Name -or $detail.started -ne (UtcTicks $p.CreationDate) -or !$p.CommandLine) { continue }
             $detail.line = $p.CommandLine
+        } else {
+            $detail = @{pid = $p.ProcessId; parent = $p.ParentProcessId; name = $p.Name; exe = $p.ExecutablePath; started = UtcTicks $p.CreationDate}
+            if ($detail.started -gt 0 -and $p.Name -match '^(node|javaw?|pythonw?(3(\.[0-9]+)?)?)\.exe$') {
+                $runtimes[[int]$p.ProcessId] = $detail
+            }
         }
         [Console]::WriteLine((ConvertTo-Json -InputObject $detail -Compress))
     }
 }
-$owners = @($sockets | Select-Object -ExpandProperty OwningProcess -Unique)
-for ($i = 0; $i -lt $owners.Count; $i += 32) {
-    $end = [Math]::Min($i + 31, $owners.Count - 1)
-    $batch = @($owners[$i..$end])
-    try {
-        ReadOwners $batch
-    } catch {
-        if ($batch.Count -eq 1) {
-            [Console]::WriteLine((ConvertTo-Json -InputObject @{pid = $batch[0]; denied = AccessDenied $_} -Compress))
-            continue
-        }
-        # A denied batch does not establish which individual owner was denied.
-        foreach ($idToRead in $batch) {
-            try { ReadOwners $idToRead }
-            catch {
-                [Console]::WriteLine((ConvertTo-Json -InputObject @{pid = $idToRead; denied = AccessDenied $_} -Compress))
+function ReadBatches($ids, $launch) {
+    for ($i = 0; $i -lt $ids.Count; $i += 32) {
+        $end = [Math]::Min($i + 31, $ids.Count - 1)
+        $batch = @($ids[$i..$end])
+        try {
+            ReadOwners $batch $launch
+        } catch {
+            if ($batch.Count -eq 1) {
+                if (!$launch) {
+                    [Console]::WriteLine((ConvertTo-Json -InputObject @{pid = $batch[0]; denied = AccessDenied $_} -Compress))
+                }
+                continue
+            }
+            foreach ($idToRead in $batch) {
+                try { ReadOwners $idToRead $launch }
+                catch {
+                    if (!$launch) {
+                        [Console]::WriteLine((ConvertTo-Json -InputObject @{pid = $idToRead; denied = AccessDenied $_} -Compress))
+                    }
+                }
             }
         }
     }
-}`
+}
+$owners = @($sockets | Select-Object -ExpandProperty OwningProcess -Unique)
+ReadBatches $owners $false
+# Emit all basic identities before optional launch details. A denial, timeout
+# or process exit during this pass leaves the previous identity intact.
+ReadBatches @($runtimes.Keys) $true`
 
 func query(port int) ([]listener, error) {
 	return queryWindows(context.Background(), port)
@@ -119,19 +143,33 @@ func queryWindows(parent context.Context, port int) ([]listener, error) {
 		}
 		return nil, fmt.Errorf(tr("Could not read TCP listeners using Windows PowerShell (%v).", "无法通过 Windows PowerShell 读取监听列表（%v）。"), err)
 	}
-	return parseWindowsQuery(output, port, windowsVerifiedScript, windowsVerifiedLocalFile)
+	return parseWindowsQuery(output, port, windowsVerifiedLaunch, windowsVerifiedLocalFile)
 }
 
-func windowsVerifiedScript(name, line string) (script string, denied bool) {
+func windowsVerifiedLaunch(name, line string) (windowsLaunch, bool) {
 	args, err := windows.DecomposeCommandLine(line)
 	if err != nil {
-		return "", false
+		return windowsLaunch{}, false
 	}
-	script = windowsScriptArgument(name, args)
-	if script == "" {
-		return "", false
+	launch := windowsLaunchArguments(name, args)
+	if launch.script == "" {
+		return windowsLaunch{}, false
 	}
-	return windowsVerifiedLocalFile(script)
+	if file, denied := windowsVerifiedLocalFile(launch.script); file == "" {
+		return windowsLaunch{}, denied
+	}
+	if launch.packageDir != "" {
+		home, _ := os.UserHomeDir()
+		var manifest struct {
+			Dependencies, DevDependencies map[string]string
+		}
+		if strings.EqualFold(launch.packageDir, home) ||
+			!readPackageManifest(filepath.Join(launch.packageDir, "package.json"), &manifest) ||
+			(manifest.Dependencies["vite"] == "" && manifest.DevDependencies["vite"] == "") {
+			return windowsLaunch{}, false
+		}
+	}
+	return launch, false
 }
 
 func windowsVerifiedLocalFile(file string) (string, bool) {
@@ -152,4 +190,12 @@ func windowsVerifiedLocalFile(file string) (string, bool) {
 		return "", os.IsPermission(err)
 	}
 	return file, false
+}
+
+func listenerRuntimeIcon(row listener) string {
+	name := row.name
+	if row.exePath != "" {
+		name = windowsExecutableName(row.exePath)
+	}
+	return windowsRuntime(name)
 }

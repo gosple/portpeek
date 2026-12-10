@@ -85,7 +85,7 @@ go install github.com/gosple/portpeek@latest
 ### 1. 桌面版（Mac 菜单栏 & Windows 托盘）
 
 - **macOS**：将 `PortPeek.app` 拖入「应用程序」并启动，点击顶部菜单栏的单色括号冒号图标即可预览端口，按 `⌘R` 刷新；右键项目行即可关注目录或端口。
-- **Windows**：解压后双击 `PortPeek.exe`，点击任务栏右下角的冰蓝冒号图标预览最多十条监听（`★` 关注项排在最前），或打开主窗口搜索与查看详情。
+- **Windows**：运行 `PortPeek.exe`，在「关注监控」添加 TCP 端口或项目目录。单击右下角托盘图标即可查看关注项当前的监听状态及占用进程，双击打开主窗口。需要排查其他端口时，切到「全部监听」搜索。
 
 桌面版支持简体中文和英文，默认跟随系统显示语言。在 Mac 上点击齿轮或按 `⌘,`，在「Language / 语言」里选择 English 或简体中文，然后重新启动 PortPeek 即可生效。
 
@@ -129,7 +129,7 @@ portpeek 3000
 | --- | --- |
 | **macOS** | 调用系统自带的 `lsof` 枚举监听，核对工作目录、绝对路径启动的 Node/Python 脚本或 Java JAR，以及系统报告的 `.app` 或程序文件。 |
 | **Linux** | 读取当前网络命名空间的 `/proc/net/tcp` 与 `tcp6`，核对持有套接字的进程与工作目录；挂载视图和根目录一致时进一步核实绝对启动文件。 |
-| **Windows** | 调用系统自带的 Windows PowerShell 查询监听表与进程信息，核实 Node/Python 本地绝对脚本路径与可验证的程序文件位置。 |
+| **Windows** | 通过系统自带的 Windows PowerShell 查询监听表与进程信息，核实 Node/Python 脚本、Java 通过 `-jar` 启动的 JAR 的本地绝对路径，以及程序文件位置。 |
 
 <details>
 <summary><strong>判断依据边界与已知限制</strong></summary>

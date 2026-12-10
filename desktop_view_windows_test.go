@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +18,125 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+func TestWindowsJavaJarMatchesWatchedProjectTree(t *testing.T) {
+	project, jar := javaProjectFixture(t)
+	exe := filepath.Join(t.TempDir(), "java.exe")
+	if err := os.WriteFile(exe, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Dir(project)
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		status string
+	}{
+		{"project entry jar", []string{"-jar", jar}, "listening"},
+		{"jar passed to another application", []string{"example.Main", "-jar", jar}, "unmatched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := desktopView{rows: []snapshotRow{javaListenerSnapshot(t, exe, tc.args...)}, watched: []string{parent}, lastRead: time.Now()}
+			items := view.monitorItems()
+			if len(items) != 1 || items[0].StatusKind != tc.status {
+				t.Fatalf("folder watch for %q: got %+v, want %s", parent, items, tc.status)
+			}
+			if tc.status == "listening" && (!strings.Contains(items[0].Endpoints, "java.exe") || !strings.Contains(items[0].Endpoints, "8080")) {
+				t.Fatalf("missing Java listener in folder watch: %q", items[0].Endpoints)
+			}
+		})
+	}
+}
+
+func TestMonitorPortsFoldersAndOwnerChanges(t *testing.T) {
+	previous := uiLanguage
+	uiLanguage = "en"
+	t.Cleanup(func() { uiLanguage = previous })
+	key := fmt.Sprintf(`Software\PortPeek.Test.%d.%d`, os.Getpid(), time.Now().UnixNano())
+	defer registry.DeleteKey(registry.CURRENT_USER, key)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	parent := win.CreateWindowEx(0, viewUTF16("STATIC"), nil, win.WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, 0, 0, win.GetModuleHandle(nil), nil)
+	if parent == 0 {
+		t.Fatal("could not create native window")
+	}
+	defer win.DestroyWindow(parent)
+	const folder = `C:\work\pinned`
+	if err := saveWatchedDirectories(key, []string{folder}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := newDesktopView(parent, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.destroy()
+	if v.all || len(v.items) != 1 || v.items[0].State != "Unknown" {
+		t.Fatalf("expected an existing folder on the default monitor page: %+v", v.items)
+	}
+	viewSetText(v.portInput, "3000")
+	v.command(viewAddPortID, uintptr(v.addPort))
+	if v.selected != portMonitorID(3000) || len(v.items) != 2 {
+		t.Fatalf("add port did not select the persistent row: %s %+v", v.selected, v.items)
+	}
+	v.lastRead = time.Now()
+	v.setSnapshot(nil, nil, false)
+	if v.items[0].State != "No listener" || v.items[1].State != "No match" {
+		t.Fatalf("idle rows: %+v", v.items)
+	}
+	r := snapshotRow{ID: "a", Port: 3000, Address: "127.0.0.1", Name: "node.exe", PID: 42, ProjectKind: "script", ProjectPath: folder}
+	v.setSnapshot([]snapshotRow{r}, nil, false)
+	if v.items[0].State != "Listening" || v.items[1].State != "Listening" {
+		t.Fatalf("listening rows: %+v", v.items)
+	}
+	second := r
+	second.Address = "::1"
+	v.setSnapshot([]snapshotRow{second, r}, nil, false)
+	if v.items[0].State != "Listening" {
+		t.Fatal("an additional binding of the same process changed its owner")
+	}
+	r.PID = 63
+	v.setSnapshot([]snapshotRow{r}, nil, false)
+	if v.items[0].State != "Listening" || v.items[0].StatusKind != "changed" || !strings.Contains(v.items[0].Detail, "42 → node.exe / 63") {
+		t.Fatalf("owner change missing: %+v", v.items[0])
+	}
+	r.Name = ""
+	v.setSnapshot([]snapshotRow{r}, nil, false)
+	r.Name = "node.exe"
+	v.setSnapshot([]snapshotRow{r}, nil, false)
+	if v.items[0].StatusKind != "listening" || !strings.Contains(v.items[0].Detail, "42 → node.exe / 63") {
+		t.Fatal("restoring a process name overwrote the actual PID change")
+	}
+	second.ProjectPath = `D:\work\other`
+	v.setSnapshot([]snapshotRow{r, second}, nil, false)
+	if v.items[0].Path != "" || !strings.Contains(v.items[0].Summary, "42") || !strings.Contains(v.items[0].Summary, "63") {
+		t.Fatalf("shared port did not identify both owners: %+v", v.items[0])
+	}
+	v.setSnapshot(nil, errors.New("access denied"), false)
+	if v.items[0].State != "Unknown" || !strings.Contains(v.items[0].Summary, "63") || !strings.Contains(viewGetText(v.detail), "access denied") {
+		t.Fatalf("failed sample did not retain its evidence: %+v", v.items)
+	}
+	v.setSnapshot(nil, nil, false)
+	v.switchPage(true, "")
+	v.selectMonitor(portMonitorID(3000))
+	if v.all || v.selected != portMonitorID(3000) {
+		t.Fatal("tray selection did not open idle followed port")
+	}
+	if ports, err := readWatchedPorts(key); err != nil || !slices.Equal(ports, []int{3000}) {
+		t.Fatalf("could not reload port: %v %v", ports, err)
+	}
+	v.removeSelectedMonitor()
+	if len(v.items) != 1 || v.items[0].Path != folder {
+		t.Fatal("unfollowing a port removed a saved folder")
+	}
+	v.removeSelectedMonitor()
+	if len(v.items) != 0 || v.selected != "" || win.IsWindowEnabled(v.removeWatch) {
+		t.Fatal("empty watchlist retained a selection")
+	}
+	for _, bad := range []string{"0", "-1", "65536", "3.2", "4e3", ""} {
+		if _, ok := parseMonitorPort(bad); ok {
+			t.Errorf("accepted invalid port %q", bad)
+		}
+	}
+}
 
 func TestDesktopEnglishControls(t *testing.T) {
 	previousLanguage := uiLanguage
@@ -35,17 +155,60 @@ func TestDesktopEnglishControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.destroy()
-	v.setSnapshot([]snapshotRow{{ID: "1", ProjectKind: "script", ProjectLabel: `甲\shop`}}, nil, false)
+	v.switchPage(true, "")
+	v.setSnapshot([]snapshotRow{{ID: "1", ProjectKind: "script", ProjectPath: `C:\work\甲\shop`, ProjectLabel: `甲\shop`}}, nil, false)
 	for control, want := range map[win.HWND]string{
 		v.refresh: "Refresh", v.pathLabel: "Full path", v.copyPath: "Copy path",
-		v.watchButton: "Follow directory…", v.status: "Listeners   Total: 1",
+		v.watchButton: "Follow directory…", v.status: "TCP listeners 1",
 	} {
 		if got := viewGetText(control); got != want {
 			t.Errorf("control text = %q, want %q", got, want)
 		}
 	}
-	if got := desktopSourceLabel(v.rows[0]); got != `甲\shop · Launch file directory` {
+	if got := v.groups[0].Title; got != `甲\shop` {
 		t.Errorf("project label = %q", got)
+	}
+}
+
+func TestMainViewFitsMinimumWindow(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd := win.CreateWindowEx(0, viewUTF16("STATIC"), nil, win.WS_OVERLAPPEDWINDOW, 0, 0, 540, 380, 0, 0, win.GetModuleHandle(nil), nil)
+	if hwnd == 0 {
+		t.Fatal("could not create test window")
+	}
+	defer win.DestroyWindow(hwnd)
+	v, err := newDesktopView(hwnd, fmt.Sprintf(`Software\PortPeek.Test.%d.%d`, os.Getpid(), time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.destroy()
+	win.MoveWindow(hwnd, 0, 0, v.dp(540), v.dp(380), false)
+	v.resize()
+	assertCards := func() {
+		t.Helper()
+		var client win.RECT
+		win.GetClientRect(hwnd, &client)
+		nav, field, list, detail := v.canvas.navigation, v.canvas.field, v.canvas.listCard, v.canvas.details
+		if nav.Right > client.Right || nav.Bottom >= field.Top || field.Bottom >= list.Top || list.Bottom > client.Bottom || list.Right > client.Right {
+			t.Fatalf("navigation and list overlap or overflow: client=%+v navigation=%+v input=%+v list=%+v", client, nav, field, list)
+		}
+		if detail.Bottom > 0 && (list.Bottom >= detail.Top || detail.Bottom > client.Bottom) {
+			t.Fatalf("details do not fit below the list: list=%+v details=%+v client=%+v", list, detail, client)
+		}
+	}
+	assertCards()
+	if viewGetText(v.emptyTitle) == "" || viewGetText(v.empty) == "" || v.canvas.details.Bottom != 0 {
+		t.Fatal("missing empty watchlist guidance")
+	}
+	v.ports = []int{3000, 8080}
+	v.lastRead = time.Now()
+	v.setSnapshot([]snapshotRow{{ID: "a", Port: 3000, Name: "test", PID: 42}}, nil, false)
+	assertCards()
+	v.switchPage(true, "a")
+	assertCards()
+	if v.canvas.details.Bottom == 0 {
+		t.Fatal("no details on the full list")
 	}
 }
 
@@ -65,14 +228,20 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.destroy()
+	v.switchPage(true, "")
 
 	// Route the controls' synchronous notifications as the main window does.
 	shell := desktopShell{view: v, hwnd: parent, results: make(chan desktopResult, 1)}
+	var chooseRowAction func(win.HMENU) uintptr
 	var oldProc uintptr
 	callback := windows.NewCallback(func(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		switch msg {
 		case win.WM_COMMAND:
 			v.command(w, l)
+		case win.WM_MENUCHAR:
+			if uint16(w) == rowMenuTestKey && chooseRowAction != nil {
+				return chooseRowAction(win.HMENU(l))
+			}
 		case win.WM_NOTIFY, win.WM_CONTEXTMENU, wmPortResult:
 			return shell.windowProc(hwnd, msg, w, l)
 		}
@@ -109,22 +278,22 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 	v.setSnapshot(rows, nil, false)
 	assertCount(2)
 	assertCell(0, 1, "3000")
-	assertCell(0, 0, `甲\shop · 启动文件目录`)
+	assertCell(0, 0, `甲\shop`)
 	assertCell(1, 1, "3001")
-	assertCell(1, 0, `乙\shop · 启动文件目录`)
+	assertCell(1, 0, `乙\shop`)
 	if os.Getenv("PORTPEEK_GUI_INTERACTIVE_TEST") == "1" {
-		testDesktopRowWatchMenus(t, &shell)
+		testDesktopRowWatchMenus(t, &shell, &chooseRowAction)
 	}
 	v.watched = []string{`D:\项目`}
 	v.rebuild(v.selected)
-	assertCell(0, 0, `★ 乙\shop · 启动文件目录`)
+	assertCell(0, 0, `★ 乙\shop`)
 	assertCell(1, 1, "3000")
-	if !strings.Contains(viewGetText(v.status), "关注目录下共 1 条") {
+	if !strings.Contains(viewGetText(v.status), "关注目录内 1 条") {
 		t.Fatal("watch summary does not match project rows")
 	}
 	viewSetText(v.search, `C:\项目\甲`)
 	assertCount(1)
-	assertCell(0, 0, `甲\shop · 启动文件目录`)
+	assertCell(0, 0, `甲\shop`)
 
 	// Choosing an item in the tray must reveal it even if an old filter hides it.
 	v.selectID("b")
@@ -134,6 +303,7 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 	}
 	assertDetail := func() {
 		t.Helper()
+		v.setEvidenceOpen(true)
 		text := viewGetText(v.detail)
 		for _, want := range []string{"[::1]:3001", "412", pathB + `\server.js`} {
 			if !strings.Contains(text, want) {
@@ -146,8 +316,7 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 		t.Fatal("selected record must have its own full path and enabled copy button")
 	}
 	// Exercise the real clipboard only on the explicitly enabled test desktop.
-	if os.Getenv("PORTPEEK_GUI_INTERACTIVE_TEST") == "1" {
-		win.SendMessage(v.copyPath, win.BM_CLICK, 0, 0)
+	if os.Getenv("PORTPEEK_GUI_INTERACTIVE_TEST") == "1" && copyToEmptyTestClipboard(t, v) {
 		viewSetText(v.search, "")
 		win.SendMessage(v.search, win.WM_PASTE, 0, 0)
 		if got := viewGetText(v.search); got != pathB {
@@ -168,26 +337,76 @@ func TestDesktopWindowPortsAndProjects(t *testing.T) {
 		t.Fatal("failed refresh was not distinguished from a current snapshot")
 	}
 	v.setSnapshot([]snapshotRow{{ID: "x", Name: "svc.exe", PID: 9, ProjectKind: "unknown", ProjectLabel: "只有盘符根目录", Evidence: []string{"根目录不足以归属到项目"}}}, nil, false)
-	assertCell(0, 3, "svc.exe / 9")
-	assertCell(0, 0, "svc.exe / 9 · 只有盘符根目录")
+	assertCell(0, 0, "svc.exe")
+	v.setEvidenceOpen(true)
 	if viewGetText(v.path) != "" || win.IsWindowEnabled(v.copyPath) || !strings.Contains(viewGetText(v.detail), "根目录") {
 		t.Fatal("missing project path must clear the previous path and explain the reason")
 	}
 	v.setSnapshot(nil, nil, false)
 	assertCount(0)
-	if viewGetText(v.detail) != "" || !strings.Contains(viewGetText(v.status), "没有可见") || !strings.Contains(viewGetText(v.status), "本次未发现能归到关注目录") {
+	if viewGetText(v.detail) != "" || !strings.Contains(viewGetText(v.status), "没有可见") || v.watchedCount != 0 {
 		t.Fatal("successful empty snapshot retained stale project detail")
+	}
+
+	const app = `C:\Apps\Editor\editor.exe`
+	const helper = `C:\Apps\Editor\resources\bin\helper.exe`
+	v.setSnapshot([]snapshotRow{
+		{ID: "editor", Port: 7000, Address: "::", PID: 20, Name: "editor.exe", ProjectKind: "executable", ProjectPath: app},
+		{ID: "helper", Port: 7001, Address: "::1", PID: 25, Name: "helper.exe", ProjectKind: "executable", ProjectPath: helper, ApplicationPath: app},
+	}, nil, false)
+	viewSetText(v.search, "helper.exe")
+	assertCount(1)
+	assertCell(0, 0, "editor.exe")
+	v.setEvidenceOpen(true)
+	detail := viewGetText(v.detail)
+	if viewGetText(v.path) != app || !win.IsWindowEnabled(v.copyPath) || !strings.HasPrefix(detail, "[::1]:7001") ||
+		!strings.Contains(detail, "[::]:7000") || !strings.Contains(detail, helper) {
+		t.Fatalf("matched helper did not keep its binding, application path and evidence: %q", detail)
 	}
 }
 
-func testDesktopRowWatchMenus(t *testing.T, shell *desktopShell) {
+// Leave the user's clipboard alone. If another program replaces the fixture's
+// text during the test, its newer clipboard sequence belongs to that program.
+func copyToEmptyTestClipboard(t *testing.T, v *desktopView) bool {
+	t.Helper()
+	if !win.OpenClipboard(v.parent) {
+		t.Log("clipboard in use; skipping copy assertion")
+		return false
+	}
+	count, _, _ := desktopUser32.NewProc("CountClipboardFormats").Call()
+	seq := desktopUser32.NewProc("GetClipboardSequenceNumber")
+	before, _, _ := seq.Call()
+	win.CloseClipboard()
+	if count != 0 {
+		t.Log("clipboard contains existing data; skipping copy assertion")
+		return false
+	}
+	win.SendMessage(v.copyPath, win.BM_CLICK, 0, 0)
+	after, _, _ := seq.Call()
+	if after == before {
+		t.Fatal("copy did not update the empty clipboard")
+	}
+	t.Cleanup(func() {
+		if win.OpenClipboard(0) {
+			defer win.CloseClipboard()
+			current, _, _ := seq.Call()
+			if current == after {
+				win.EmptyClipboard()
+			}
+		}
+	})
+	return true
+}
+
+const rowMenuTestKey = 'z'
+
+func testDesktopRowWatchMenus(t *testing.T, shell *desktopShell, chooseRowAction *func(win.HMENU) uintptr) {
 	t.Helper()
 	v := shell.view
-	thread := win.GetCurrentThreadId()
 	original := v.rows
 	target := original[1].ProjectPath
 	parentDir := `D:\项目`
-	pack := func(p win.POINT) uintptr { return uintptr(uint16(p.X)) | uintptr(uint16(p.Y))<<16 }
+
 	rowPoint := func(index int) win.POINT {
 		var bounds win.RECT
 		if viewSendData(v.list, win.LVM_GETITEMRECT, uintptr(index), unsafe.Pointer(&bounds)) == 0 {
@@ -197,69 +416,64 @@ func testDesktopRowWatchMenus(t *testing.T, shell *desktopShell) {
 	}
 	runMenu := func(mouse bool, wantAction string, parentWatch, refresh bool) {
 		t.Helper()
-		result := make(chan error, 1)
-		go func() {
-			var popup win.HWND
-			var menu win.HMENU
-			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
-				popup, menu = desktopTestPopup(thread)
-				if menu != 0 {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+		// Queue an unmatched character for TrackPopupMenuEx's nested loop. The
+		// menu owner gets WM_MENUCHAR with the actual active menu, and Windows
+		// executes the selected position before the initiating message returns.
+		var menuErr error
+		selected := false
+		*chooseRowAction = func(menu win.HMENU) uintptr {
+			const mncClose, mncExecute = 1, 2
+			last := int(win.GetMenuItemCount(menu)) - 1
 			hint := "上级目录已关注，也可单独关注此目录"
 			if wantAction == "取消关注此目录" {
 				hint = "上级目录已关注，取消后仍会置顶"
 			}
-			var err error
 			switch {
-			case menu == 0:
-				err = errors.New("row menu did not open")
+			case last < 1:
+				menuErr = errors.New("missing row menu actions")
 			case desktopTestMenuText(menu, 0) != target:
-				err = fmt.Errorf("row menu targeted %q instead of %q", desktopTestMenuText(menu, 0), target)
+				menuErr = fmt.Errorf("row menu targeted %q instead of %q", desktopTestMenuText(menu, 0), target)
 			case (desktopTestMenuText(menu, 1) == hint) != parentWatch:
-				err = errors.New("menu did not explain parent coverage")
-			case desktopTestMenuText(menu, int(win.GetMenuItemCount(menu))-1) != wantAction:
-				err = errors.New("unexpected directory action")
+				menuErr = errors.New("menu did not explain parent coverage")
+			case desktopTestMenuText(menu, last) != wantAction:
+				menuErr = fmt.Errorf("expected directory action %q, got %q", wantAction, desktopTestMenuText(menu, last))
 			}
-			if menu != 0 {
-				if err == nil {
-					if refresh {
-						shell.results <- desktopResult{rows: original[:1]}
-						win.SendMessage(v.parent, wmPortResult, 0, 0)
-					}
-					win.PostMessage(popup, win.WM_KEYDOWN, win.VK_END, 1)
-					win.PostMessage(popup, win.WM_KEYDOWN, win.VK_RETURN, 1)
-				} else {
-					win.PostMessage(popup, win.WM_KEYDOWN, win.VK_ESCAPE, 1)
-				}
+			if menuErr != nil {
+				return mncClose << 16
 			}
-			result <- err
-		}()
+			if refresh {
+				shell.results <- desktopResult{rows: original[:1]}
+				win.SendMessage(v.parent, wmPortResult, 0, 0)
+			}
+			selected = true
+			return mncExecute<<16 | uintptr(last)
+		}
+		defer func() { *chooseRowAction = nil }()
+		// Bound the nested loop if Windows does not route the queued character.
+		parent := v.parent
+		timeout := time.AfterFunc(4*time.Second, func() {
+			win.PostMessage(parent, win.WM_CANCELMODE, 0, 0)
+		})
+		defer timeout.Stop()
 		if mouse {
-			coords := pack(rowPoint(1))
+			pt := rowPoint(1)
+			coords := uintptr(uint16(pt.X)) | uintptr(uint16(pt.Y))<<16
 			win.PostMessage(v.list, win.WM_RBUTTONDOWN, win.MK_RBUTTON, coords)
 			win.PostMessage(v.list, win.WM_RBUTTONUP, 0, coords)
 		} else {
 			win.PostMessage(v.list, win.WM_CONTEXTMENU, uintptr(v.list), ^uintptr(0))
 		}
-		for {
-			select {
-			case err := <-result:
-				if err != nil {
-					t.Fatal(err)
-				}
-				return
-			default:
-				var message win.MSG
-				if win.PeekMessage(&message, 0, 0, 0, win.PM_REMOVE) {
-					win.TranslateMessage(&message)
-					win.DispatchMessage(&message)
-				} else {
-					time.Sleep(time.Millisecond)
-				}
-			}
+		win.PostMessage(parent, win.WM_CHAR, rowMenuTestKey, 1)
+		var msg win.MSG
+		for !selected && menuErr == nil && win.PeekMessage(&msg, 0, 0, 0, win.PM_REMOVE) {
+			win.TranslateMessage(&msg)
+			win.DispatchMessage(&msg)
+		}
+		if menuErr != nil {
+			t.Fatal(menuErr)
+		}
+		if !selected {
+			t.Fatalf("row menu did not execute %q (mouse=%t, refresh=%t)", wantAction, mouse, refresh)
 		}
 	}
 	checkValues := func(want ...string) {
@@ -280,6 +494,7 @@ func testDesktopRowWatchMenus(t *testing.T, shell *desktopShell) {
 	for i := range many {
 		many[i] = original[0]
 		many[i].ID = fmt.Sprint(i)
+		many[i].PID = 1000 + i // Different process groups exercise list scrolling.
 	}
 	v.setSnapshot(many, nil, false)
 	v.selectIndex(70)

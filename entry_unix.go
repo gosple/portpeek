@@ -11,6 +11,17 @@ import (
 
 var pythonRuntime = regexp.MustCompile(`^python([23](\.[0-9]+)?t?)?$`)
 
+func listenerRuntimeIcon(row listener) string {
+	if row.exePath != "" {
+		return unixRuntime(row.exePath)
+	}
+	// A name-only match decorates the row without changing its attribution.
+	if row.name == filepath.Base(row.name) {
+		return unixRuntime(row.name)
+	}
+	return ""
+}
+
 // Use the kernel's executable path for the interpreter identity. Process
 // titles and argv[0] can both be changed by the application.
 func unixRuntime(executable string) string {
@@ -30,20 +41,12 @@ func unixEntryArgument(runtime string, argv []string) string {
 		return ""
 	}
 	args := argv[1:]
-	for len(args) > 0 {
+	if runtime == "java" {
+		args = javaJarArgs(args)
+	}
+	for len(args) > 0 && runtime != "java" {
 		arg := args[0]
-		if runtime == "java" {
-			if arg == "-jar" {
-				args = args[1:]
-				break
-			}
-			// Only skip options that consume no following argument. A class
-			// name ends JVM options; its own arguments can also include "-jar".
-			if !(strings.HasPrefix(arg, "-D") || strings.HasPrefix(arg, "-X") ||
-				arg == "-ea" || arg == "-da" || arg == "-server" || arg == "-client") {
-				return ""
-			}
-		} else if arg == "--" {
+		if arg == "--" {
 			args = args[1:]
 			break
 		} else if runtime == "node" && (arg == "--no-warnings" || arg == "--enable-source-maps" ||

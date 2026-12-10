@@ -85,7 +85,7 @@ go install github.com/gosple/portpeek@latest
 ### 1. Desktop (Mac Menu Bar & Windows Tray)
 
 - **macOS**: Drag `PortPeek.app` into **Applications**, launch it, and click the menu bar icon to preview listeners or press `⌘R` to refresh. Right-click any row to follow its directory or port.
-- **Windows**: Extract and run `PortPeek.exe`, then click the tray icon with the ice-blue colon to preview up to 10 listeners (`★` followed items first) or open the full searchable window.
+- **Windows**: Run `PortPeek.exe` and add a TCP port or project folder to **Watchlist**. Click the tray icon to see which targets have listeners and who owns them. Double-click to open the main window, or search **All listeners** for another port.
 
 PortPeek supports English and Simplified Chinese. The desktop apps follow your display language by default. On Mac, click the gear icon or press `⌘,`, choose **English** or **简体中文** under **Language / 语言**, and restart PortPeek to apply your choice.
 
@@ -129,7 +129,7 @@ For complete desktop workflows, theme settings, following parent folders, and ke
 | --- | --- |
 | **macOS** | Built-in `lsof` — inspects working directories, absolute Node/Python scripts or Java JARs, and system `.app` bundles / executables. |
 | **Linux** | `/proc/net/tcp` & `tcp6` — resolves socket-holding PIDs and working directories in the current network namespace, verifying absolute launch files when mount views match. |
-| **Windows** | Built-in Windows PowerShell — queries listening sockets and process metadata, verifying local absolute script paths for Node/Python and executable locations. |
+| **Windows** | Built-in Windows PowerShell queries listening sockets and verifies executable locations and absolute local launch paths for Node/Python scripts and Java applications started with `-jar`. |
 
 <details>
 <summary><strong>Honest boundaries &amp; known limitations</strong></summary>

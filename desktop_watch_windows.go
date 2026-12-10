@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"unsafe"
 
 	"github.com/lxn/win"
@@ -16,8 +18,13 @@ import (
 
 const watchedKey = `Software\PortPeek`
 const watchedValue = "WatchedDirectories"
+const watchedPortsValue = "WatchedPorts"
 
 func readWatchedDirectories(keyPath string) ([]string, error) {
+	return readWatchStrings(keyPath, watchedValue)
+}
+
+func readWatchStrings(keyPath, name string) ([]string, error) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, keyPath, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
 		return nil, nil
@@ -26,7 +33,7 @@ func readWatchedDirectories(keyPath string) ([]string, error) {
 		return nil, err
 	}
 	defer key.Close()
-	dirs, _, err := key.GetStringsValue(watchedValue)
+	dirs, _, err := key.GetStringsValue(name)
 	if errors.Is(err, registry.ErrNotExist) {
 		return nil, nil
 	}
@@ -34,12 +41,69 @@ func readWatchedDirectories(keyPath string) ([]string, error) {
 }
 
 func saveWatchedDirectories(keyPath string, dirs []string) error {
+	return saveWatchStrings(keyPath, watchedValue, dirs)
+}
+
+func saveWatchStrings(keyPath, name string, values []string) error {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, keyPath, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
-	return key.SetStringsValue(watchedValue, dirs)
+	return key.SetStringsValue(name, values)
+}
+
+func parseMonitorPort(input string) (int, bool) {
+	n, err := strconv.ParseUint(strings.TrimSpace(input), 10, 16)
+	return int(n), err == nil && n != 0
+}
+
+func readWatchedPorts(keyPath string) ([]int, error) {
+	values, err := readWatchStrings(keyPath, watchedPortsValue)
+	if err != nil {
+		return nil, err
+	}
+	ports := make([]int, 0, len(values))
+	for _, value := range values {
+		port, valid := parseMonitorPort(value)
+		if !valid {
+			return nil, fmt.Errorf(tr("Invalid saved port: %q", "保存的端口号无效：%q"), value)
+		}
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+	return slices.Compact(ports), nil
+}
+
+func (v *desktopView) setPortWatched(port int, enable bool) bool {
+	if port < 1 || port > 65535 || !v.loadWatchSettings() {
+		return false
+	}
+	at, found := slices.BinarySearch(v.ports, port)
+	if found == enable {
+		return true
+	}
+	ports := slices.Clone(v.ports)
+	if enable {
+		ports = slices.Insert(ports, at, port)
+	} else {
+		ports = slices.Delete(ports, at, at+1)
+	}
+	values := make([]string, len(ports))
+	for i, p := range ports {
+		values[i] = strconv.Itoa(p)
+	}
+	if err := saveWatchStrings(v.watchKey, watchedPortsValue, values); err != nil {
+		win.MessageBox(v.parent, viewUTF16(tr("Could not save followed ports: ", "无法保存关注端口。")+err.Error()), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
+		return false
+	}
+	v.ports = ports
+	delete(v.ownerChanges, port)
+	v.rebuild(v.selected)
+	if v.onWatchChange != nil {
+		v.onWatchChange()
+	}
+	return true
 }
 
 // Match only directory evidence. A program installed inside a watched tree,
@@ -122,10 +186,22 @@ func pickWatchedDirectory(owner win.HWND) (string, error) {
 
 func (v *desktopView) updateWatchButton() {
 	label := tr("Follow directory…", "关注目录…")
-	if len(v.watched) > 0 {
+	if v.all && len(v.watched) > 0 {
 		label = fmt.Sprintf(tr("Followed directories (%d) ▾", "关注目录 (%d) ▾"), len(v.watched))
 	}
 	viewSetText(v.watchButton, label)
+}
+
+func (v *desktopView) readWatchSettings() {
+	dirs, dirErr := readWatchedDirectories(v.watchKey)
+	ports, portErr := readWatchedPorts(v.watchKey)
+	v.watchErr = errors.Join(dirErr, portErr)
+	if dirErr == nil {
+		v.watched = dirs
+	}
+	if portErr == nil {
+		v.ports = ports
+	}
 }
 
 func (v *desktopView) loadWatchSettings() bool {
@@ -133,9 +209,9 @@ func (v *desktopView) loadWatchSettings() bool {
 	if v.watchErr == nil {
 		return true
 	}
-	v.watched, v.watchErr = readWatchedDirectories(v.watchKey)
+	v.readWatchSettings()
 	if v.watchErr != nil {
-		win.MessageBox(v.parent, viewUTF16(tr("Could not read followed directories: ", "无法读取关注目录。")+v.watchErr.Error()), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
+		win.MessageBox(v.parent, viewUTF16(tr("Could not read followed items: ", "无法读取关注项。")+v.watchErr.Error()), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
 		return false
 	}
 	v.updateWatchButton()
@@ -151,7 +227,7 @@ func (v *desktopView) manageWatchedDirectories() {
 	const add = 1
 	const firstRemove = 2
 	choice := add
-	if len(v.watched) > 0 {
+	if v.all && len(v.watched) > 0 {
 		menu := win.CreatePopupMenu()
 		if menu == 0 {
 			return
@@ -177,6 +253,9 @@ func (v *desktopView) manageWatchedDirectories() {
 		}
 		if dir != "" {
 			v.setDirectoryWatched(dir, true)
+			if !v.all {
+				v.selectMonitor(directoryMonitorID(dir))
+			}
 		}
 	case choice >= firstRemove && choice-firstRemove < len(v.watched):
 		v.setDirectoryWatched(v.watched[choice-firstRemove], false)
@@ -184,6 +263,9 @@ func (v *desktopView) manageWatchedDirectories() {
 }
 
 func (v *desktopView) setDirectoryWatched(path string, enable bool) {
+	if !v.loadWatchSettings() {
+		return
+	}
 	direct, _ := directoryWatchState(path, v.watched)
 	if (direct >= 0) == enable {
 		return
@@ -201,6 +283,22 @@ func (v *desktopView) setDirectoryWatched(path string, enable bool) {
 	v.watched = updated
 	v.updateWatchButton()
 	v.rebuild(v.selected)
+	if v.onWatchChange != nil {
+		v.onWatchChange()
+	}
+}
+
+func (v *desktopView) removeSelectedMonitor() {
+	for _, item := range v.items {
+		if item.ID == v.selected {
+			if item.Port != 0 {
+				v.setPortWatched(item.Port, false)
+			} else {
+				v.setDirectoryWatched(item.Path, false)
+			}
+			return
+		}
+	}
 }
 
 // WM_CONTEXTMENU gives screen coordinates, or (-1, -1) for the keyboard.
@@ -237,13 +335,15 @@ func (v *desktopView) showRowWatchMenu(point win.POINT) {
 	if index < 0 {
 		return
 	}
-	// A refresh may reorder or replace this row while the native menu runs.
-	// Keep the exact directory and the operation that the user saw.
-	path := rowWatchTarget(v.rows[v.visible[index]])
-	if path == "" {
+	v.selectIndex(index)
+	if !v.all {
+		// The toolbar provides an explicit removal action even for inactive rows.
 		return
 	}
-	v.selectIndex(index)
+	// A refresh can replace every group during the popup's nested message loop.
+	group := v.groups[v.visible[index]]
+	ports := group.Ports
+	path := rowWatchTarget(v.rows[group.Members[0]])
 	if !v.loadWatchSettings() {
 		return
 	}
@@ -257,7 +357,9 @@ func (v *desktopView) showRowWatchMenu(point win.POINT) {
 		return
 	}
 	defer win.DestroyMenu(menu)
-	appendDesktopItem(menu, 0, path, win.MF_GRAYED)
+	if path != "" {
+		appendDesktopItem(menu, 0, path, win.MF_GRAYED)
+	}
 	if viaParent {
 		hint := tr("You follow a parent directory. You can also follow this one.", "上级目录已关注，也可单独关注此目录")
 		if direct >= 0 {
@@ -265,11 +367,44 @@ func (v *desktopView) showRowWatchMenu(point win.POINT) {
 		}
 		appendDesktopItem(menu, 0, hint, win.MF_GRAYED)
 	}
+	previous := slices.Clone(v.ports)
+	addGroupPortMenu(menu, ports, previous)
 	const toggle = 1
-	appendDesktopItem(menu, toggle, action, 0)
+	if path != "" {
+		appendDesktopItem(menu, toggle, action, 0)
+	}
 	cmd := win.TrackPopupMenuEx(menu, win.TPM_RETURNCMD|win.TPM_NONOTIFY|win.TPM_RIGHTBUTTON,
 		anchor.X, anchor.Y, v.parent, nil)
 	if cmd == toggle {
 		v.setDirectoryWatched(path, direct < 0)
+	} else if index := int(cmd) - firstGroupPort; index >= 0 && index < len(ports) {
+		v.setPortWatched(ports[index], !slices.Contains(previous, ports[index]))
+	}
+}
+
+const firstGroupPort = 2
+
+func addGroupPortMenu(menu win.HMENU, ports, watched []int) {
+	if len(ports) > 1 {
+		submenu := win.CreatePopupMenu()
+		if submenu != 0 {
+			caption := viewUTF16(tr("Follow ports", "关注端口"))
+			ok, _, _ := desktopAppend.Call(uintptr(menu), win.MF_POPUP, uintptr(submenu), uintptr(unsafe.Pointer(caption)))
+			if ok != 0 {
+				menu = submenu // DestroyMenu on the parent also destroys this submenu.
+			} else {
+				win.DestroyMenu(submenu)
+			}
+		}
+	}
+	for i, port := range ports {
+		if port < 1 || port > 65535 {
+			continue
+		}
+		action := tr("Follow port %d", "关注端口 %d")
+		if slices.Contains(watched, port) {
+			action = tr("Unfollow port %d", "取消关注端口 %d")
+		}
+		appendDesktopItem(menu, uintptr(firstGroupPort+i), fmt.Sprintf(action, port), 0)
 	}
 }

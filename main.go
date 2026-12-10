@@ -20,17 +20,19 @@ import (
 var version string
 
 type listener struct {
-	address   string
-	port      int
-	pid       int // -1 when the kernel exposes the socket but not its owner
-	name      string
-	cwd       string
-	script    string
-	appPath   string
-	exePath   string
-	cwdOnly   bool // The directory itself was verified, but its surrounding mount view differs.
-	denied    bool
-	forwarder bool
+	address    string
+	port       int
+	pid        int // -1 when the kernel exposes the socket but not its owner
+	name       string
+	cwd        string
+	script     string
+	packageDir string // Package that declares the verified local launcher.
+	appPath    string
+	exePath    string
+	parentExe  string // Verified Windows listening parent that ships this helper.
+	cwdOnly    bool   // The directory itself was verified, but its surrounding mount view differs.
+	denied     bool
+	forwarder  bool
 }
 
 // Keep process names and filesystem paths on one terminal line.

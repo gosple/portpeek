@@ -5,10 +5,12 @@ package main
 import (
 	"errors"
 	"fmt"
-	"net"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/lxn/win"
@@ -24,6 +26,14 @@ const (
 	viewPathID
 	viewCopyID
 	viewWatchID
+	viewMonitorID
+	viewAllID
+	viewSettingsID
+	viewPortInputID
+	viewAddPortID
+	viewRemoveWatchID
+	viewEvidenceID
+	viewCategoryID // First of the four category filter buttons.
 )
 
 // Use a native call whose pointer argument remains live until SendMessageW
@@ -52,16 +62,35 @@ func viewGetText(hwnd win.HWND) string {
 }
 
 type desktopView struct {
+	category                                      listenerCategory
+	categoryTabs                                  [listenerCategoryCount]win.HWND
 	parent, status, search, refresh, list, detail win.HWND
 	pathLabel, path, copyPath, watchButton        win.HWND
+	monitorTab, allTab, settings, portInput       win.HWND
+	addPort, removeWatch, empty                   win.HWND
+	detailTitle, emptyTitle, evidenceToggle       win.HWND
+	evidenceOpen                                  bool
+	endpointText, evidenceText                    string
+	canvas                                        mainViewLayout
+	dark, highContrast                            bool
+	headingFont, labelFont                        win.HFONT
+	rowSize                                       win.HIMAGELIST
+	appIcons                                      desktopAppIconCache
 	watchKey                                      string
 	watched                                       []string
+	ports                                         []int
+	all                                           bool
+	items                                         []monitorItem
+	lastRead                                      time.Time
+	ownerChanges                                  map[int]monitorOwnerChange
 	watchErr                                      error
+	onWatchChange                                 func()
 	watchedCount                                  int
 	font                                          win.HFONT
 	dpi                                           int32
 	rows                                          []snapshotRow
-	visible                                       []int // displayed index -> snapshot index
+	groups                                        []desktopListenerGroup
+	visible                                       []int // displayed index -> group or watchlist item
 	selected                                      string
 	loading, updating                             bool
 	err                                           error
@@ -74,32 +103,53 @@ func newDesktopView(hwnd win.HWND, watchKey string) (*desktopView, error) {
 		return nil, errors.New(tr("Could not initialize the Windows list controls.", "无法初始化 Windows 列表控件"))
 	}
 
-	dirs, watchErr := readWatchedDirectories(watchKey)
-	v := &desktopView{parent: hwnd, watchKey: watchKey, watched: dirs, watchErr: watchErr}
+	v := &desktopView{parent: hwnd, watchKey: watchKey}
+	v.readWatchSettings()
 	instance := win.GetModuleHandle(nil)
 	create := func(class, text string, style, extended uint32, id int) win.HWND {
 		return win.CreateWindowEx(extended, viewUTF16(class), viewUTF16(text), win.WS_CHILD|win.WS_VISIBLE|style,
 			0, 0, 0, 0, hwnd, win.HMENU(id), instance, nil)
 	}
-	v.search = create("EDIT", "", win.WS_TABSTOP|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewSearchID)
+	v.search = create("EDIT", "", win.WS_TABSTOP|win.ES_AUTOHSCROLL, 0, viewSearchID)
 	v.refresh = create("BUTTON", tr("Refresh", "刷新"), win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewRefreshID)
 	v.watchButton = create("BUTTON", "", win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewWatchID)
+	tabStyle := uint32(win.WS_TABSTOP | win.BS_RADIOBUTTON | win.BS_PUSHLIKE)
+	v.monitorTab = create("BUTTON", tr("Watchlist", "关注监控"), tabStyle, 0, viewMonitorID)
+	v.allTab = create("BUTTON", tr("All listeners", "全部监听"), tabStyle, 0, viewAllID)
+	for i := range v.categoryTabs {
+		tab := create("BUTTON", listenerCategory(i).label(), tabStyle, 0, viewCategoryID+i)
+		if tab == 0 {
+			return nil, errors.New(tr("Could not create the listener filters.", "无法创建监听分类控件"))
+		}
+		v.categoryTabs[i] = tab
+	}
+	v.setCategory(listenerAll)
+	v.settings = create("BUTTON", tr("Settings", "设置"), win.WS_TABSTOP, 0, viewSettingsID)
+	v.portInput = create("EDIT", "", win.WS_TABSTOP|win.ES_NUMBER|win.ES_AUTOHSCROLL, 0, viewPortInputID)
+	v.addPort = create("BUTTON", tr("Follow port", "关注端口"), win.WS_TABSTOP, 0, viewAddPortID)
+	v.removeWatch = create("BUTTON", tr("Unfollow", "取消关注"), win.WS_TABSTOP, 0, viewRemoveWatchID)
+	v.detailTitle = create("STATIC", "", win.SS_NOPREFIX|win.SS_CENTERIMAGE|win.SS_ENDELLIPSIS, 0, 0)
+	v.evidenceToggle = create("BUTTON", tr("Show evidence", "查看依据"), win.WS_TABSTOP, 0, viewEvidenceID)
+	v.emptyTitle = create("STATIC", "", win.SS_NOPREFIX|win.SS_CENTER|win.SS_CENTERIMAGE, 0, 0)
 	v.status = create("STATIC", "", win.SS_NOPREFIX|win.SS_CENTERIMAGE, 0, viewStatusID)
-	v.list = create("SysListView32", tr("Projects and ports", "项目与端口"), win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS,
-		win.WS_EX_CLIENTEDGE, viewListID)
+	v.list = create("SysListView32", tr("Projects and ports", "项目与端口"), win.WS_TABSTOP|win.LVS_REPORT|win.LVS_SINGLESEL|win.LVS_SHOWSELALWAYS|win.LVS_NOCOLUMNHEADER|win.LVS_SHAREIMAGELISTS,
+		0, viewListID)
+	v.empty = create("STATIC", "", win.SS_CENTER|win.SS_NOPREFIX, 0, 0)
 	v.pathLabel = create("STATIC", tr("Full path", "完整路径"), win.SS_CENTERIMAGE, 0, 0)
-	v.path = create("EDIT", "", win.WS_TABSTOP|win.ES_READONLY|win.ES_AUTOHSCROLL, win.WS_EX_CLIENTEDGE, viewPathID)
+	v.path = create("EDIT", "", win.WS_TABSTOP|win.ES_READONLY|win.ES_AUTOHSCROLL, 0, viewPathID)
 	v.copyPath = create("BUTTON", tr("Copy path", "复制路径"), win.WS_TABSTOP|win.BS_PUSHBUTTON, 0, viewCopyID)
 	v.detail = create("EDIT", "", win.WS_TABSTOP|win.ES_MULTILINE|win.ES_READONLY|win.ES_AUTOVSCROLL|win.WS_VSCROLL,
-		win.WS_EX_CLIENTEDGE, viewDetailID)
+		0, viewDetailID)
 	if v.search == 0 || v.refresh == 0 || v.status == 0 || v.list == 0 || v.detail == 0 ||
-		v.pathLabel == 0 || v.path == 0 || v.copyPath == 0 || v.watchButton == 0 {
+		v.pathLabel == 0 || v.path == 0 || v.copyPath == 0 || v.watchButton == 0 || v.empty == 0 ||
+		v.monitorTab == 0 || v.allTab == 0 || v.settings == 0 || v.portInput == 0 || v.addPort == 0 || v.removeWatch == 0 || v.evidenceToggle == 0 || v.detailTitle == 0 || v.emptyTitle == 0 {
 		return nil, errors.New(tr("Could not create the port list controls.", "无法创建端口列表窗口控件"))
 	}
-	v.updateWatchButton()
 	win.EnableWindow(v.copyPath, false)
+	win.SendMessage(v.portInput, win.EM_SETLIMITTEXT, 5, 0)
+	viewSendData(v.portInput, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16(tr("Port, e.g. 3000", "端口号，如 3000"))))
 	win.SendMessage(v.search, win.EM_SETLIMITTEXT, 1024, 0)
-	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16(tr("Project, port, address or process", "搜索所有项目、端口、地址或进程"))))
+	viewSendData(v.search, win.EM_SETCUEBANNER, 1, unsafe.Pointer(viewUTF16(tr("Port, address, name or path", "搜索端口、地址、名称或路径"))))
 	win.SetWindowTheme(v.list, viewUTF16("Explorer"), nil)
 	win.SendMessage(v.list, win.LVM_SETEXTENDEDLISTVIEWSTYLE, 0, win.LVS_EX_FULLROWSELECT|win.LVS_EX_DOUBLEBUFFER|win.LVS_EX_LABELTIP)
 	for i, title := range []string{
@@ -111,78 +161,8 @@ func newDesktopView(hwnd win.HWND, watchKey string) (*desktopView, error) {
 			return nil, errors.New(tr("Could not create the port list columns.", "无法创建端口列表的列"))
 		}
 	}
-	v.resize()
+	v.switchPage(false, "")
 	return v, nil
-}
-
-func (v *desktopView) updateFont(dpi int32) {
-	if dpi == v.dpi {
-		return
-	}
-	v.dpi = dpi
-	lf := win.LOGFONT{LfHeight: -(14*dpi + 48) / 96, LfWeight: win.FW_NORMAL, LfCharSet: win.DEFAULT_CHARSET}
-	copy(lf.LfFaceName[:], []uint16{'S', 'e', 'g', 'o', 'e', ' ', 'U', 'I'})
-	font := win.CreateFontIndirect(&lf)
-	if font == 0 {
-		return
-	}
-	for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath, v.watchButton} {
-		win.SendMessage(child, win.WM_SETFONT, uintptr(font), 1)
-	}
-	if v.font != 0 {
-		win.DeleteObject(win.HGDIOBJ(v.font))
-	}
-	v.font = font
-}
-
-func (v *desktopView) destroy() {
-	if v.font != 0 {
-		stock := win.GetStockObject(win.DEFAULT_GUI_FONT)
-		for _, child := range []win.HWND{v.status, v.search, v.refresh, v.list, v.detail, v.pathLabel, v.path, v.copyPath, v.watchButton} {
-			win.SendMessage(child, win.WM_SETFONT, uintptr(stock), 0)
-		}
-		win.DeleteObject(win.HGDIOBJ(v.font))
-		v.font = 0
-	}
-}
-
-func (v *desktopView) resize() {
-	var rect win.RECT
-	if !win.GetClientRect(v.parent, &rect) || rect.Right <= 0 || rect.Bottom <= 0 {
-		return
-	}
-	dpi := int32(win.GetDpiForWindow(v.parent))
-	if dpi == 0 {
-		dpi = 96
-	}
-	v.updateFont(dpi)
-	dp := func(n int32) int32 { return (n*dpi + 48) / 96 }
-	pad, gap, toolbar := dp(14), dp(8), dp(30)
-	width := max(1, rect.Right-2*pad)
-	button := dp(82)
-	watchWidth := dp(176)
-	win.MoveWindow(v.search, pad, pad, max(1, width-button-watchWidth-2*gap), toolbar, true)
-	win.MoveWindow(v.watchButton, rect.Right-pad-button-gap-watchWidth, pad, watchWidth, toolbar, true)
-	win.MoveWindow(v.refresh, rect.Right-pad-button, pad, button, toolbar, true)
-	statusTop := pad + toolbar + gap
-	win.MoveWindow(v.status, pad, statusTop, width, dp(23), true)
-	tableTop := statusTop + dp(23) + dp(4)
-	detailHeight := min(dp(125), max(dp(62), (rect.Bottom-tableTop)/4))
-	tableHeight := max(1, rect.Bottom-tableTop-2*gap-toolbar-detailHeight-pad)
-	win.MoveWindow(v.list, pad, tableTop, width, tableHeight, true)
-	pathTop := tableTop + tableHeight + gap
-	labelWidth := dp(64)
-	win.MoveWindow(v.pathLabel, pad, pathTop, labelWidth, toolbar, true)
-	win.MoveWindow(v.path, pad+labelWidth, pathTop, max(1, width-labelWidth-gap-button), toolbar, true)
-	win.MoveWindow(v.copyPath, rect.Right-pad-button, pathTop, button, toolbar, true)
-	win.MoveWindow(v.detail, pad, pathTop+toolbar+gap, width, detailHeight, true)
-	portWidth := dp(70)
-	addrWidth := max(dp(128), min(dp(194), width/5))
-	pathWidth := max(dp(160), min(dp(320), width*2/5))
-	processWidth := max(dp(115), width-pathWidth-portWidth-addrWidth-dp(21))
-	for i, w := range []int32{pathWidth, portWidth, addrWidth, processWidth} {
-		win.SendMessage(v.list, win.LVM_SETCOLUMNWIDTH, uintptr(i), uintptr(w))
-	}
 }
 
 func desktopProjectPath(row snapshotRow) string {
@@ -193,29 +173,6 @@ func desktopProjectPath(row snapshotRow) string {
 		return row.ProjectHint
 	}
 	return ""
-}
-
-func desktopProjectLabel(row snapshotRow) string {
-	if row.ProjectLabel != "" {
-		switch row.ProjectKind {
-		case "workspace":
-			return row.ProjectLabel + tr(" · Repository, subproject unknown", " · 仓库，子项目未知")
-		case "script":
-			return row.ProjectLabel + tr(" · Launch file directory", " · 启动文件目录")
-		case "directory":
-			return row.ProjectLabel + tr(" · Working directory", " · 工作目录")
-		case "application":
-			return row.ProjectLabel + tr(" · Application", " · 应用程序")
-		case "executable":
-			return row.ProjectLabel + tr(" · Executable, project unknown", " · 程序文件，项目未知")
-		default:
-			return row.ProjectLabel
-		}
-	}
-	if row.ProjectHint != "" {
-		return row.ProjectHint
-	}
-	return tr("Unknown project", "项目未知")
 }
 
 func viewOwner(row snapshotRow) string {
@@ -231,80 +188,224 @@ func viewOwner(row snapshotRow) string {
 }
 
 func (v *desktopView) setSnapshot(rows []snapshotRow, err error, loading bool) {
-	v.err, v.loading = err, loading
+	previousErr := v.err
+	v.loading = loading
 	win.EnableWindow(v.refresh, !loading)
-	if err == nil && !loading {
-		v.rows = rows
-		v.rebuild(v.selected)
+	if loading {
+		v.updateStatus()
 		return
 	}
-	v.updateStatus()
-	v.updateDetail(true)
+	v.err = err
+	if err != nil && previousErr != nil && err.Error() == previousErr.Error() {
+		v.updateStatus()
+		return
+	}
+	if err == nil {
+		v.recordOwnerChanges(rows)
+		// The same rows may resolve an unknown watch or retire an owner-change
+		// marker. Preserve the reading position when the displayed items agree.
+		if previousErr == nil && reflect.DeepEqual(v.rows, rows) && (v.all || slices.Equal(v.items, v.monitorItems())) {
+			v.updateStatus()
+			return
+		}
+		v.rows = rows
+	}
+	v.rebuild(v.selected)
 }
 
 func (v *desktopView) updateStatus() {
 	var status string
 	switch {
-	case v.loading:
+	case v.loading && v.lastRead.IsZero():
 		status = tr("Reading local TCP listeners…", "正在读取本机 TCP 监听…")
 	case v.err != nil:
 		status = tr("Refresh failed.", "读取失败。")
 		if len(v.rows) > 0 {
 			status += tr(" Showing previous results.", "列表保留上次查询结果。")
 		}
-		status += " " + v.err.Error()
+	case !v.all:
+		var counts []string
+		if n := len(v.ports); n > 0 {
+			counts = append(counts, fmt.Sprintf(tr("Watched ports %d", "关注端口 %d 个"), n))
+		}
+		if n := len(v.watched); n > 0 {
+			counts = append(counts, fmt.Sprintf(tr("Watched folders %d", "关注目录 %d 个"), n))
+		}
+		status = strings.Join(counts, "   ·   ")
 	case len(v.rows) == 0:
 		status = tr("No TCP listeners visible to this user.", "当前用户没有可见的 TCP 监听。")
-	case len(v.visible) != len(v.rows):
-		status = fmt.Sprintf(tr("Listeners   Showing %d of %d", "项目与端口   匹配 %d 条，共 %d 条"), len(v.visible), len(v.rows))
+	case strings.TrimSpace(viewGetText(v.search)) != "":
+		matches := 0
+		for _, g := range v.groups {
+			matches += len(g.matches)
+		}
+		status = fmt.Sprintf(tr("%d matching listeners in %d groups", "匹配 %d 条监听，分为 %d 组"), matches, len(v.groups))
+	case v.category != listenerAll:
+		count := 0
+		for _, g := range v.groups {
+			count += len(g.Members)
+		}
+		status = fmt.Sprintf(tr("%d listeners in %d groups", "%d 条监听，分为 %d 组"), count, len(v.groups))
+	case len(v.groups) < len(v.rows):
+		status = fmt.Sprintf(tr("%d listeners in %d groups", "%d 条监听，分为 %d 组"), len(v.rows), len(v.groups))
 	default:
-		status = fmt.Sprintf(tr("Listeners   Total: %d", "项目与端口   共 %d 条监听"), len(v.rows))
+		status = fmt.Sprintf(tr("TCP listeners %d", "共 %d 条监听"), len(v.rows))
 	}
 	if v.watchErr != nil {
-		status += tr("   Could not read followed directories.", "   关注目录读取失败。")
-	} else if !v.loading && v.err == nil && len(v.watched) > 0 {
-		if v.watchedCount == 0 {
-			status += tr("   No listeners in followed directories.", "   本次未发现能归到关注目录的监听。")
+		status += tr("   Could not read followed items.", "   关注项读取失败。")
+	} else if v.all && v.category == listenerAll && v.err == nil && v.watchedCount > 0 && strings.TrimSpace(viewGetText(v.search)) == "" {
+		status += fmt.Sprintf(tr("   ·   In watched folders %d", "   ·   关注目录内 %d 条"), v.watchedCount)
+	}
+	if !v.lastRead.IsZero() {
+		if status != "" {
+			status += "   ·   "
+		}
+		if v.loading {
+			status += tr("Refreshing…", "刷新中…")
 		} else {
-			status += fmt.Sprintf(tr("   In followed directories: %d", "   关注目录下共 %d 条监听"), v.watchedCount)
+			label := tr("Updated ", "更新于 ")
+			if v.err != nil {
+				label = tr("Last successful read ", "上次成功读取 ")
+			}
+			status += label + v.lastRead.Format("15:04:05")
 		}
 	}
-	viewSetText(v.status, status)
+	if viewGetText(v.status) != status {
+		viewSetText(v.status, status)
+	}
+}
+
+func showViewControl(hwnd win.HWND, visible bool) {
+	if (uint32(win.GetWindowLong(hwnd, win.GWL_STYLE))&win.WS_VISIBLE != 0) == visible {
+		return
+	}
+	if visible {
+		win.ShowWindow(hwnd, win.SW_SHOWNA)
+	} else {
+		win.ShowWindow(hwnd, win.SW_HIDE)
+	}
+}
+
+func (v *desktopView) switchPage(all bool, preferred string) {
+	if all != v.all {
+		// Synchronous notifications and paints must not use the previous page's
+		// displayed indices against the new page's data.
+		v.visible = v.visible[:0]
+	}
+	v.all = all
+	win.SendMessage(v.allTab, win.BM_SETCHECK, uintptr(win.BST_UNCHECKED), 0)
+	win.SendMessage(v.monitorTab, win.BM_SETCHECK, uintptr(win.BST_UNCHECKED), 0)
+	active := v.monitorTab
+	titles := []string{tr("Followed item", "关注项"), tr("Status", "状态"), tr("Listener / process", "监听与占用者"), ""}
+	if all {
+		active = v.allTab
+		titles = []string{tr("Project or source", "项目或来源"), tr("Port", "端口"), tr("Listening address", "监听地址"), tr("Process / PID", "进程 / PID")}
+	}
+	win.SendMessage(active, win.BM_SETCHECK, uintptr(win.BST_CHECKED), 0)
+	for i, title := range titles {
+		column := win.LVCOLUMN{Mask: win.LVCF_TEXT, PszText: viewUTF16(title)}
+		viewSendData(v.list, win.LVM_SETCOLUMN, uintptr(i), unsafe.Pointer(&column))
+	}
+	showViewControl(v.search, all)
+	for _, tab := range v.categoryTabs {
+		showViewControl(tab, all)
+	}
+	for _, control := range []win.HWND{v.portInput, v.addPort, v.removeWatch} {
+		showViewControl(control, !all)
+	}
+	v.updateWatchButton()
+	v.rebuild(preferred)
+}
+
+func (v *desktopView) setCategory(category listenerCategory) {
+	v.category = category
+	for i, tab := range v.categoryTabs {
+		state := uintptr(win.BST_UNCHECKED)
+		if listenerCategory(i) == category {
+			state = win.BST_CHECKED
+		}
+		win.SendMessage(tab, win.BM_SETCHECK, state, 0)
+	}
+}
+
+func (v *desktopView) groupSummary(g desktopListenerGroup) string {
+	if v.category != listenerAll {
+		return g.Summary
+	}
+	return g.Category.label() + "   ·   " + g.Summary
+}
+
+func (v *desktopView) insertRow(index int, columns []string) bool {
+	at := len(v.visible)
+	item := win.LVITEM{Mask: win.LVIF_TEXT, IItem: int32(at), PszText: viewUTF16(columns[0])}
+	if int32(viewSendData(v.list, win.LVM_INSERTITEM, 0, unsafe.Pointer(&item))) == -1 {
+		return false
+	}
+	for col := 1; col < len(columns); col++ {
+		item.ISubItem = int32(col)
+		item.PszText = viewUTF16(columns[col])
+		viewSendData(v.list, win.LVM_SETITEMTEXT, uintptr(at), unsafe.Pointer(&item))
+	}
+	v.visible = append(v.visible, index)
+	return true
 }
 
 func (v *desktopView) rebuild(preferred string) {
 	term := strings.ToLower(strings.TrimSpace(viewGetText(v.search)))
+	// Preserve the viewport independently of the selected row across updates.
+	top := int(win.SendMessage(v.list, win.LVM_GETTOPINDEX, 0, 0))
+	topID := ""
+	if top >= 0 && top < len(v.visible) && preferred != "" && preferred == v.selected {
+		old := v.visible[top]
+		if v.all && old < len(v.groups) {
+			topID = v.groups[old].ID
+		} else if !v.all && old < len(v.items) {
+			topID = v.items[old].ID
+		}
+	}
 	v.updating = true
 	win.SendMessage(v.list, win.WM_SETREDRAW, 0, 0)
 	win.SendMessage(v.list, win.LVM_DELETEALLITEMS, 0, 0)
 	v.visible = v.visible[:0]
 	selected := 0
-	groups := desktopRowGroups(v.rows, v.watched)
-	v.watchedCount = len(groups[0])
-	for rank, indexes := range groups {
-		for _, i := range indexes {
-			row := v.rows[i]
-			project := desktopSourceLabel(row)
-			if rank == 0 {
-				project = "★ " + project
-			}
-			columns := []string{project, strconv.Itoa(row.Port), row.Address, viewOwner(row)}
-			if term != "" && !strings.Contains(strings.ToLower(strings.Join(columns, " ")+" "+desktopProjectPath(row)), term) {
+	restoreTop := -1
+	if !v.all {
+		v.items = v.monitorItems()
+		for i, item := range v.items {
+			if !v.insertRow(i, []string{item.Label, item.State, item.Summary}) {
 				continue
 			}
-			idx := len(v.visible)
-			item := win.LVITEM{Mask: win.LVIF_TEXT, IItem: int32(idx), PszText: viewUTF16(columns[0])}
-			if int32(viewSendData(v.list, win.LVM_INSERTITEM, 0, unsafe.Pointer(&item))) == -1 {
+			if item.ID == preferred {
+				selected = len(v.visible) - 1
+			}
+			if item.ID == topID {
+				restoreTop = len(v.visible) - 1
+			}
+		}
+	} else {
+		v.groups = groupListeners(v.rows, v.watched, v.ports, term)
+		if v.category != listenerAll {
+			v.groups = slices.DeleteFunc(v.groups, func(g desktopListenerGroup) bool { return g.Category != v.category })
+		}
+		v.watchedCount = 0
+		for _, row := range v.rows {
+			if watchedDirectory(row, v.watched) {
+				v.watchedCount++
+			}
+		}
+		for i, g := range v.groups {
+			title := g.Title
+			if g.Followed {
+				title = "★ " + title
+			}
+			if !v.insertRow(i, []string{title, strings.TrimPrefix(g.PortLabel, "TCP "), v.groupSummary(g)}) {
 				continue
 			}
-			for col := 1; col < len(columns); col++ {
-				item.ISubItem = int32(col)
-				item.PszText = viewUTF16(columns[col])
-				viewSendData(v.list, win.LVM_SETITEMTEXT, uintptr(idx), unsafe.Pointer(&item))
+			if preferred != "" && g.contains(v.rows, preferred) {
+				selected = len(v.visible) - 1
 			}
-			v.visible = append(v.visible, i)
-			if row.ID == preferred {
-				selected = idx
+			if g.ID == topID {
+				restoreTop = len(v.visible) - 1
 			}
 		}
 	}
@@ -314,8 +415,16 @@ func (v *desktopView) rebuild(preferred string) {
 	v.updating = false
 	win.SendMessage(v.list, win.WM_SETREDRAW, 1, 0)
 	win.InvalidateRect(v.list, nil, true)
+	v.resize()
 	v.updateStatus()
 	v.updateDetail(true)
+	if restoreTop >= 0 {
+		win.SendMessage(v.list, win.LVM_ENSUREVISIBLE, uintptr(restoreTop), 0)
+		var bounds win.RECT
+		if viewSendData(v.list, win.LVM_GETITEMRECT, uintptr(restoreTop), unsafe.Pointer(&bounds)) != 0 {
+			win.SendMessage(v.list, win.LVM_SCROLL, 0, uintptr(bounds.Top))
+		}
+	}
 }
 
 func (v *desktopView) selectIndex(i int) {
@@ -325,8 +434,11 @@ func (v *desktopView) selectIndex(i int) {
 }
 
 func (v *desktopView) selectID(id string) {
+	if !v.all {
+		v.switchPage(true, id)
+	}
 	for i, index := range v.visible {
-		if v.rows[index].ID == id {
+		if v.groups[index].contains(v.rows, id) {
 			v.selectIndex(i)
 			return
 		}
@@ -335,6 +447,9 @@ func (v *desktopView) selectID(id string) {
 	for _, row := range v.rows {
 		if row.ID == id {
 			v.updating = true
+			if v.category != listenerAll && v.category != groupCategory(row) {
+				v.setCategory(listenerAll)
+			}
 			viewSetText(v.search, "")
 			v.updating = false
 			v.rebuild(id)
@@ -343,7 +458,96 @@ func (v *desktopView) selectID(id string) {
 	}
 }
 
+func (v *desktopView) selectMonitor(id string) {
+	v.switchPage(false, id)
+	win.SetFocus(v.list)
+}
+
+func (v *desktopView) handleKey(msg *win.MSG) bool {
+	if msg.Message != win.WM_KEYDOWN || (msg.HWnd != v.parent && !win.IsChild(v.parent, msg.HWnd)) {
+		return false
+	}
+	switch {
+	case msg.WParam == win.VK_RETURN && msg.HWnd == v.portInput:
+		v.addTypedPort()
+	case v.all && (msg.WParam == win.VK_LEFT || msg.WParam == win.VK_RIGHT):
+		for i, tab := range v.categoryTabs {
+			if msg.HWnd != tab {
+				continue
+			}
+			step := 1
+			if msg.WParam == win.VK_LEFT {
+				step = len(v.categoryTabs) - 1
+			}
+			next := (i + step) % len(v.categoryTabs)
+			v.setCategory(listenerCategory(next))
+			v.rebuild(v.selected)
+			win.SetFocus(v.categoryTabs[next])
+			return true
+		}
+		return false
+	case msg.WParam == 'F' && win.GetKeyState(win.VK_CONTROL) < 0:
+		v.setCategory(listenerAll)
+		v.switchPage(true, "")
+		win.SetFocus(v.search)
+		win.SendMessage(v.search, win.EM_SETSEL, 0, ^uintptr(0))
+	default:
+		return false
+	}
+	return true
+}
+
+func (v *desktopView) addTypedPort() {
+	port, ok := parseMonitorPort(viewGetText(v.portInput))
+	if !ok {
+		win.MessageBox(v.parent, viewUTF16(tr("Enter a TCP port from 1 to 65535.", "请输入 1 到 65535 之间的 TCP 端口号。")), viewUTF16("PortPeek"), win.MB_OK|win.MB_ICONINFORMATION)
+		win.SetFocus(v.portInput)
+		return
+	}
+	if v.setPortWatched(port, true) {
+		viewSetText(v.portInput, "")
+		v.selectMonitor(portMonitorID(port))
+		win.SetFocus(v.portInput)
+	}
+}
+
 func (v *desktopView) command(wParam, lParam uintptr) {
+	if win.HWND(lParam) == v.search || win.HWND(lParam) == v.portInput {
+		code := uint16(wParam >> 16)
+		if code == win.EN_SETFOCUS || code == win.EN_KILLFOCUS {
+			win.InvalidateRect(v.parent, &v.canvas.field, true)
+		}
+	}
+	if uint16(wParam>>16) == win.BN_CLICKED {
+		if id := int(uint16(wParam)) - viewCategoryID; id >= 0 && id < len(v.categoryTabs) && win.HWND(lParam) == v.categoryTabs[id] {
+			v.setCategory(listenerCategory(id))
+			v.rebuild(v.selected)
+			return
+		}
+		switch uint16(wParam) {
+		case viewMonitorID:
+			v.switchPage(false, "")
+			if len(v.items) == 0 {
+				win.SetFocus(v.portInput)
+			} else {
+				win.SetFocus(v.list)
+			}
+			return
+		case viewAllID:
+			v.switchPage(true, "")
+			win.SetFocus(v.search)
+			return
+		case viewAddPortID:
+			v.addTypedPort()
+			return
+		case viewRemoveWatchID:
+			v.removeSelectedMonitor()
+			return
+		case viewEvidenceID:
+			v.setEvidenceOpen(!v.evidenceOpen)
+			return
+		}
+	}
 	if uint16(wParam) == viewWatchID && uint16(wParam>>16) == win.BN_CLICKED && win.HWND(lParam) == v.watchButton {
 		v.manageWatchedDirectories()
 		return
@@ -364,7 +568,13 @@ func (v *desktopView) notify(lParam uintptr) uintptr {
 	}
 	var header win.NMHDR
 	desktopCopy.Call(uintptr(unsafe.Pointer(&header)), lParam, unsafe.Sizeof(header))
-	if header.HwndFrom == v.list && header.Code == win.NM_RCLICK {
+	if header.HwndFrom != v.list {
+		return 0
+	}
+	if header.Code == win.NM_CUSTOMDRAW {
+		return v.drawList(lParam)
+	}
+	if header.Code == win.NM_RCLICK {
 		var click win.NMITEMACTIVATE
 		desktopCopy.Call(uintptr(unsafe.Pointer(&click)), lParam, unsafe.Sizeof(click))
 		point := click.PtAction
@@ -373,30 +583,35 @@ func (v *desktopView) notify(lParam uintptr) uintptr {
 		}
 		return 1 // Suppress the second, default WM_CONTEXTMENU for this click.
 	}
-	v.updateDetail(false)
+	if header.Code == win.LVN_ITEMCHANGED {
+		v.updateDetail(false)
+		// An item notification can invalidate only the native subitems. Our
+		// selection background and status marker span the full viewport.
+		win.InvalidateRect(v.list, nil, false)
+	}
+	if header.Code == win.NM_SETFOCUS || header.Code == win.NM_KILLFOCUS {
+		win.InvalidateRect(v.list, nil, false)
+	}
 	return 0
 }
 
 func (v *desktopView) updateDetail(force bool) {
 	i := int32(win.SendMessage(v.list, win.LVM_GETNEXTITEM, ^uintptr(0), win.LVNI_SELECTED))
-	text, id, path := "", "", ""
+	summary, evidence, id, path := "", "", "", ""
+	title := tr("Listener details", "监听详情")
 	if i >= 0 && int(i) < len(v.visible) {
-		row := v.rows[v.visible[i]]
-		id = row.ID
-		if !force && id == v.selected {
-			return
+		if !v.all {
+			item := v.items[v.visible[i]]
+			id, path, summary, evidence = item.ID, item.Path, item.Endpoints, item.Evidence
+			title = item.Label + tr(" details", " 详情")
+			if summary == "" {
+				summary = item.State + "    " + item.Summary
+			}
+		} else {
+			g := v.groups[v.visible[i]]
+			id, title, path = g.ID, g.Title, g.Path
+			summary, evidence = g.details(v.rows)
 		}
-		path = desktopProjectPath(row)
-		endpoint := net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
-		text = endpoint + "    " + viewOwner(row) + "\r\n" + strings.Join(row.Evidence, "\r\n")
-	} else if !force && v.selected == "" {
-		return
 	}
-	if v.err != nil {
-		text = tr("Could not read the listener list: ", "读取监听列表失败。") + v.err.Error() + "\r\n" + text
-	}
-	v.selected = id
-	viewSetText(v.path, path)
-	win.EnableWindow(v.copyPath, path != "")
-	viewSetText(v.detail, text)
+	v.presentDetail(id, title, path, summary, evidence, force)
 }

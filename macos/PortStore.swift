@@ -3,6 +3,11 @@ import Combine
 import Darwin
 import Foundation
 
+private enum ListenerIconSource: Equatable {
+    case application(String)
+    case runtime(String)
+}
+
 struct PortRow: Identifiable, Decodable {
     let id: String
     let address: String
@@ -15,12 +20,18 @@ struct PortRow: Identifiable, Decodable {
     let projectHint: String
     let evidence: [String]
     let applicationPath: String?
+    let runtimeIcon: String?
 
     var iconPath: String? {
         // Older helpers only included the bundle path for application rows.
         guard let path = applicationPath ?? (projectKind == "application" ? projectPath : nil),
               path.hasPrefix("/"), (path as NSString).pathExtension.lowercased() == "app" else { return nil }
         return path
+    }
+
+    fileprivate var iconSource: ListenerIconSource? {
+        if let iconPath { return .application(iconPath) }
+        return runtimeIcon.map(ListenerIconSource.runtime)
     }
 
     var displayOrder: Int {
@@ -317,16 +328,42 @@ final class PortStore: ObservableObject {
     }
 
     func icon(for row: PortRow) -> NSImage? {
-        row.iconPath.flatMap { icons[$0] }
+        switch row.iconSource {
+        case let .application(path): return icons[path]
+        case let .runtime(name): return Self.runtimeIcons[name]
+        case nil: return nil
+        }
     }
+
+    func icon(for group: ListenerGroup) -> NSImage? {
+        let first = group.first
+        guard let source = first.iconSource,
+              group.rows.dropFirst().allSatisfy({ $0.iconSource == source }) else { return nil }
+        return icon(for: first)
+    }
+
+    private static let runtimeIcons: [String: NSImage] = {
+        var images: [String: NSImage] = [:]
+        for name in ["node", "java", "python"] {
+            if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "runtime-icons") {
+                images[name] = NSImage(contentsOf: url)
+            }
+        }
+        return images
+    }()
 
     private func refreshIcons(for rows: [PortRow]) {
         iconTask?.cancel()
         let paths = Set(rows.compactMap(\.iconPath))
+        if icons.keys.contains(where: { !paths.contains($0) }) {
+            icons = icons.filter { paths.contains($0.key) }
+        }
+        let missing = paths.subtracting(icons.keys)
+        guard !missing.isEmpty else { return }
         // Publish listeners immediately. Finder may take longer to read a bundle on another volume.
         iconTask = Task.detached(priority: .utility) { [weak self] in
             var result: [String: NSImage] = [:]
-            for path in paths {
+            for path in missing {
                 guard !Task.isCancelled else { return }
                 guard path.hasPrefix("/") else { continue }
                 let url = URL(fileURLWithPath: path, isDirectory: true)
@@ -340,8 +377,8 @@ final class PortStore: ObservableObject {
     }
 
     private func applyIcons(_ result: [String: NSImage]) {
-        guard !Task.isCancelled else { return }
-        icons = result
+        guard !Task.isCancelled, !result.isEmpty else { return }
+        icons.merge(result) { _, new in new }
     }
 
     // Both windows share a single snapshot, including the last good one

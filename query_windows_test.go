@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,10 +65,71 @@ func TestWindowsVerifiesOnlyAbsoluteLocalScript(t *testing.T) {
 		}
 		for _, entry := range []string{file, "server.js", filepath.Join(dir, "missing.js")} {
 			line := windows.ComposeCommandLine([]string{`C:\Program Files\nodejs\node.exe`, entry})
-			got, denied := windowsVerifiedScript("node.exe", line)
+			launch, denied := windowsVerifiedLaunch("node.exe", line)
+			got := launch.script
 			if denied || entry == file && !strings.EqualFold(got, file) || entry != file && got != "" {
 				t.Errorf("%q -> (%q, denied=%v)", entry, got, denied)
 			}
+		}
+	}
+}
+
+func TestWindowsReadsLaunchDetailsOnlyForCurrentRuntimeOwners(t *testing.T) {
+	// Use the actual query script with a local CIM stub. Simulate a recycled
+	// runtime PID and a denied launch lookup after the base identities exist.
+	const stub = `
+$started = [DateTime]::UtcNow.AddMinutes(-2)
+$names = @{101 = 'desktop.exe'; 102 = 'node.exe'; 103 = 'python3.12.exe'; 104 = 'pythonw.exe'; 105 = 'java.exe'; 106 = 'javaw.exe'}
+function Get-CimInstance($ClassName, $Namespace, $Filter, $Property) {
+    if ($ClassName -eq 'MSFT_NetTCPConnection') {
+        foreach ($id in $names.Keys) {
+            [pscustomobject]@{LocalAddress = '127.0.0.1'; LocalPort = $id; OwningProcess = $id; CreationTime = $started.AddSeconds(2)}
+        }
+        return
+    }
+    $ids = @([regex]::Matches($Filter, 'ProcessId = (\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+    if ($Property -contains 'CommandLine') {
+        foreach ($id in $ids) {
+            if ($id -eq 101 -or !$Filter.Contains("(ProcessId = $id AND Name = '$($names[$id])')")) {
+                [Console]::Error.WriteLine('unexpected command-line query')
+            }
+        }
+        if ($ids -contains 104) { throw [UnauthorizedAccessException]::new() }
+    }
+    foreach ($id in $ids) {
+        $when = $started
+        if ($id -eq 103 -and $Property -contains 'CommandLine') { $when = $started.AddMinutes(1) }
+        [pscustomobject]@{ProcessId = $id; Name = $names[$id]; CreationDate = $when; ExecutablePath = $names[$id]; CommandLine = "launch-$id"}
+    }
+}
+`
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+		"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "& ([scriptblock]::Create([Console]::In.ReadToEnd()))")
+	cmd.Stdin = strings.NewReader(stub + windowsQuery)
+	var warnings strings.Builder
+	cmd.Stderr = &warnings
+	output, err := cmd.Output()
+	if err != nil || warnings.Len() != 0 {
+		t.Fatalf("mocked provider query: %v, %s", err, warnings.String())
+	}
+	var launches []string
+	rows, err := parseWindowsQuery(output, 0, func(_, line string) (windowsLaunch, bool) {
+		launches = append(launches, line)
+		return windowsLaunch{script: line}, false
+	}, func(file string) (string, bool) { return file, false })
+	slices.Sort(launches)
+	if err != nil || len(rows) != 6 || !slices.Equal(launches, []string{"launch-102", "launch-105", "launch-106"}) {
+		t.Fatalf("got %d sockets, runtime details %v, error %v", len(rows), launches, err)
+	}
+	for _, row := range rows {
+		if row.name == "" || ((row.pid == 101 || row.pid == 103 || row.pid == 104) && (row.exePath != row.name || row.script != "")) {
+			t.Fatalf("lost base identity or accepted stale launch: %+v", row)
 		}
 	}
 }

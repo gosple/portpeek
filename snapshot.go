@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 )
 
 type snapshotRow struct {
@@ -17,6 +18,8 @@ type snapshotRow struct {
 	ProjectKind     string   `json:"projectKind"`
 	ProjectPath     string   `json:"projectPath"`
 	ApplicationPath string   `json:"applicationPath,omitempty"`
+	ExecutablePath  string   `json:"executablePath,omitempty"`
+	RuntimeIcon     string   `json:"runtimeIcon,omitempty"`
 	ProjectLabel    string   `json:"projectLabel"`
 	Evidence        []string `json:"evidence"`
 }
@@ -35,7 +38,7 @@ func snapshotRows(rows []listener) []snapshotRow {
 		// stable across refreshes that add or remove unrelated listeners.
 		key := fmt.Sprintf("%d/%d/%s", row.port, row.pid, row.address)
 		seen[key]++
-		clue := listener{cwd: row.cwd, script: row.script, appPath: row.appPath, exePath: row.exePath, cwdOnly: row.cwdOnly, denied: row.denied, forwarder: row.forwarder}
+		clue := listener{cwd: row.cwd, script: row.script, packageDir: row.packageDir, appPath: row.appPath, exePath: row.exePath, cwdOnly: row.cwdOnly, denied: row.denied, forwarder: row.forwarder}
 		info, ok := projects[clue]
 		if !ok {
 			info = classifyProject(clue)
@@ -44,11 +47,16 @@ func snapshotRows(rows []listener) []snapshotRow {
 				paths[info.path] = struct{}{}
 			}
 		}
+		app, evidence := row.appPath, info.evidence
+		if row.parentExe != "" && info.kind == "executable" {
+			app = row.parentExe
+			evidence = append(slices.Clone(evidence), tr("Listening parent executable  ", "监听父进程的程序文件  ")+display(app))
+		}
 		result = append(result, snapshotRow{
 			ID: fmt.Sprintf("%s#%d", key, seen[key]), Address: display(row.address),
 			Port: row.port, PID: row.pid, Name: display(row.name),
-			ProjectKind: info.kind, ProjectPath: info.path, ProjectHint: info.hint, ProjectLabel: info.hint, Evidence: info.evidence,
-			ApplicationPath: row.appPath,
+			ProjectKind: info.kind, ProjectPath: info.path, ProjectHint: info.hint, ProjectLabel: info.hint, Evidence: evidence,
+			ApplicationPath: app, ExecutablePath: row.exePath, RuntimeIcon: listenerRuntimeIcon(row),
 		})
 	}
 	labels := distinctPathLabels(paths)

@@ -144,10 +144,11 @@ func TestApplicationPathIsIndependentOfProject(t *testing.T) {
 		kind, path string
 	}{
 		{listener{cwd: root, appPath: app, forwarder: true}, "forwarder", ""},
-		{listener{cwd: project, appPath: app}, "project", project},
-		{listener{cwd: plain, appPath: app}, "directory", plain},
+		{listener{cwd: project, appPath: app}, "application", app},
+		{listener{cwd: plain, appPath: app}, "application", app},
+		{listener{script: filepath.Join(project, "server.js"), appPath: app}, "project", project},
 		{listener{script: filepath.Join(plain, "server.js"), appPath: app}, "script", plain},
-		{listener{cwd: base, appPath: app, exePath: exe}, "executable", exe},
+		{listener{cwd: base, appPath: app, exePath: exe}, "application", app},
 		{listener{cwd: root, appPath: app}, "application", app},
 		{listener{cwd: root, appPath: secondApp}, "application", secondApp},
 	}

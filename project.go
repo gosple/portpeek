@@ -13,7 +13,7 @@ func regularFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func declaresWorkspaces(path string) bool {
+func readPackageManifest(path string, manifest any) bool {
 	file, err := os.Open(path)
 	if err != nil {
 		return false
@@ -24,10 +24,14 @@ func declaresWorkspaces(path string) bool {
 	if err != nil || len(raw) > limit {
 		return false
 	}
+	return json.Unmarshal(raw, manifest) == nil
+}
+
+func declaresWorkspaces(path string) bool {
 	var manifest struct {
 		Workspaces json.RawMessage `json:"workspaces"`
 	}
-	if json.Unmarshal(raw, &manifest) != nil || len(manifest.Workspaces) == 0 {
+	if !readPackageManifest(path, &manifest) || len(manifest.Workspaces) == 0 {
 		return false
 	}
 	switch manifest.Workspaces[0] {
@@ -70,6 +74,14 @@ type projectInfo struct {
 	evidence         []string
 }
 
+func executablePathEvidence() string {
+	return tr("Evidence  The system reports this executable path. The project directory is unknown.", "依据  系统报告的可执行文件路径。项目目录未知。")
+}
+
+func unverifiedDirectoryEvidence() string {
+	return tr("No project directory could be verified.", "未取得可核实的项目目录，项目未知。")
+}
+
 func classifyProject(row listener) projectInfo {
 	if row.forwarder {
 		return projectInfo{kind: "forwarder", hint: tr("Port forwarder, backend unknown", "端口转发，后端未知"),
@@ -77,9 +89,24 @@ func classifyProject(row listener) projectInfo {
 	}
 	dir := row.cwd
 	source := tr("Working directory  ", "进程工作目录  ") + display(dir)
+	// An app opened from a terminal can inherit any working directory.
+	// A verified launch file is stronger evidence of a project it hosts.
+	if row.appPath != "" && row.script == "" && row.packageDir == "" {
+		lines := []string{tr("Mac app  ", "Mac 应用  ") + display(row.appPath),
+			tr("Evidence  The system reports an executable inside this app bundle.", "依据  系统报告的进程程序位于这个应用包内。")}
+		if dir != "" && filepath.Dir(dir) != dir {
+			lines = append(lines, source)
+		}
+		return projectInfo{"application", row.appPath, display(row.appPath), lines}
+	}
 	if row.script != "" {
 		dir = filepath.Dir(row.script)
 		source = tr("Verified launch file  ", "已核实的启动文件  ") + display(row.script)
+	}
+	if row.packageDir != "" {
+		dir = row.packageDir
+		source = tr("Local Vite entry  ", "本地 Vite 启动文件  ") + display(row.script) +
+			tr(" (Vite is declared in this package's package.json).", "（该项目的 package.json 声明了 Vite 依赖）。")
 	}
 	home, _ := os.UserHomeDir()
 	root := dir != "" && filepath.Dir(dir) == dir
@@ -100,22 +127,23 @@ func classifyProject(row listener) projectInfo {
 				}
 				return projectInfo{kind, candidate, path, lines}
 			}
+			if row.packageDir != "" {
+				break // The local installation supports only its declaring package.
+			}
 			candidate = filepath.Dir(candidate)
 		}
 	}
 	switch {
+	case row.packageDir != "":
+		return projectInfo{kind: "unknown", hint: tr("Directory unavailable", "未取得目录"), evidence: []string{source}}
 	case row.script != "":
 		path := display(dir)
 		return projectInfo{"script", dir, path, []string{source, tr("Launch file directory  ", "启动文件所在目录  ") + path,
 			tr("The project root and subproject are unknown.", "项目根目录和具体子项目未知。")}}
-	case row.appPath != "" && (dir == "" || root):
-		path := display(row.appPath)
-		return projectInfo{"application", row.appPath, path, []string{tr("Mac app  ", "Mac 应用  ") + path,
-			tr("Evidence  The system reports an executable inside this app bundle. The source project is unknown.", "依据  系统报告的进程程序位于这个应用包内。源码项目未知。")}}
 	case row.exePath != "" && (dir == "" || root || dir == home):
 		path := display(row.exePath)
 		lines := []string{tr("Executable file  ", "程序文件  ") + path,
-			tr("Evidence  The system reports this executable path. The project directory is unknown.", "依据  系统报告的可执行文件路径。项目目录未知。")}
+			executablePathEvidence()}
 		if dir != "" {
 			lines = append(lines, source)
 		}
@@ -140,5 +168,5 @@ func classifyProject(row listener) projectInfo {
 			tr("The working directory alone does not identify a project or subproject.", "仅凭工作目录无法确定项目或具体子项目。")}}
 	}
 	return projectInfo{kind: "unknown", hint: tr("Directory unavailable", "未取得目录"),
-		evidence: []string{tr("No project directory could be verified.", "未取得可核实的项目目录，项目未知。")}}
+		evidence: []string{unverifiedDirectoryEvidence()}}
 }

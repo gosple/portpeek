@@ -80,6 +80,8 @@ xcrun swiftc -parse-as-library -module-cache-path "$swift_cache" macos/make-icon
 iconutil -c icns "$stage/PortPeek.iconset" -o "$contents/Resources/AppIcon.icns"
 cp -R macos/en.lproj macos/zh-Hans.lproj "$contents/Resources/"
 cp assets/portpeek-template.svg "$contents/Resources/PortPeekTemplate.svg"
+mkdir -p "$contents/Resources/runtime-icons"
+cp assets/runtime-icons/{node,java,python}.png "$contents/Resources/runtime-icons/"
 codesign --force --sign - --timestamp=none --identifier "$bundle_id.helper" "$contents/Helpers/portpeek"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict --all-architectures "$app"

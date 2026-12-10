@@ -396,7 +396,7 @@ struct ListenerIcon: View {
                 Image(nsImage: icon)
                     .renderingMode(.original)
                     .resizable().scaledToFit()
-                    .help(row.iconPath ?? "")
+                    .help(row.iconPath ?? row.processLabel)
             } else {
                 Image(systemName: row.symbol)
                     .font(.system(size: 13, weight: .medium))
@@ -453,19 +453,21 @@ private struct ListenerResults: View {
                     }
                 }
                 List(selection: selection) {
-                    ForEach(groups) { group in
-                        ListenerSummary(group: group, icon: store.icon(for: group.first),
-                                        followedCount: group.rows.filter(store.isFollowed).count, wide: wide)
-                            .padding(.horizontal, 14).padding(.vertical, 4)
-                            .frame(maxWidth: .infinity, minHeight: 39)
-                            .background {
-                                // The native table insets its hosted cell from the selection on both sides.
-                                (group.id == selectedGroupID ? PortTheme.selection : PortTheme.panel)
-                                    .padding(.horizontal, -8)
+                    if case .group = store.activeScope {
+                        groupRows(groups, selectedID: selectedGroupID)
+                    } else {
+                        ForEach(RowGroup.allCases, id: \.self) { category in
+                            let members = groups.filter { $0.first.group == category }
+                            if !members.isEmpty {
+                                Section {
+                                    groupRows(members, selectedID: selectedGroupID)
+                                } header: {
+                                    Text(verbatim: category.title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(PortTheme.muted)
+                                }
                             }
-                            .listRowInsets(EdgeInsets())
-                            .listenerFollowMenu(for: group.first, ports: group.ports, store: store)
-                            .tag(group.id).id(group.id)
+                        }
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden)
@@ -481,6 +483,23 @@ private struct ListenerResults: View {
                 }
                 ListenerDetail(row: selected, store: store).id(selected.id)
             }
+        }
+    }
+
+    private func groupRows(_ groups: [ListenerGroup], selectedID: ListenerGroup.ID?) -> some View {
+        ForEach(groups) { group in
+            ListenerSummary(group: group, icon: store.icon(for: group),
+                            followedCount: group.rows.filter(store.isFollowed).count, wide: wide)
+                .padding(.horizontal, 14).padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: 39)
+                .background {
+                    // The native table insets its hosted cell from the selection on both sides.
+                    (group.id == selectedID ? PortTheme.selection : PortTheme.panel)
+                        .padding(.horizontal, -8)
+                }
+                .listRowInsets(EdgeInsets())
+                .listenerFollowMenu(for: group.first, ports: group.ports, store: store)
+                .tag(group.id).id(group.id)
         }
     }
 }
@@ -585,6 +604,7 @@ private struct ListenerDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
+                ListenerIcon(row: row, icon: store.icon(for: row))
                 Text(verbatim: row.endpoint)
                     .font(.system(.headline, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                     .listenerFollowMenu(for: row, ports: [row.port], store: store)
