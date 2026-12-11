@@ -52,6 +52,9 @@ func snapshotRows(rows []listener) []snapshotRow {
 			app = row.parentExe
 			evidence = append(slices.Clone(evidence), tr("Listening parent executable  ", "监听父进程的程序文件  ")+display(app))
 		}
+		if extra := launchEvidence(row); len(extra) > 0 {
+			evidence = append(slices.Clone(evidence), extra...)
+		}
 		result = append(result, snapshotRow{
 			ID: fmt.Sprintf("%s#%d", key, seen[key]), Address: display(row.address),
 			Port: row.port, PID: row.pid, Name: display(row.name),

@@ -33,6 +33,13 @@ type listener struct {
 	cwdOnly    bool   // The directory itself was verified, but its surrounding mount view differs.
 	denied     bool
 	forwarder  bool
+
+	// Launcher context. started uses the platform's raw process start time so a
+	// recycled PID is never mistaken for the process that owns the socket.
+	started    int64  // Windows: .NET ticks; 0 when unknown.
+	parentPID  int    // Immediate parent that launched this listener, when verified.
+	parentName string // Parent process name, e.g. powershell.exe.
+	parentLine string // Parent command line, e.g. powershell -File start-backend.ps1.
 }
 
 // Keep process names and filesystem paths on one terminal line.
@@ -143,7 +150,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer, lookup func(int) ([
 		}
 		addr := net.JoinHostPort(display(row.address), strconv.Itoa(row.port))
 		fmt.Fprintf(out, tr("%s   TCP listening   %s (PID %s)\n", "%s   TCP 正在监听   %s（PID %s）\n"), addr, name, pid)
-		for _, line := range classifyProject(row).evidence {
+		for _, line := range append(classifyProject(row).evidence, launchEvidence(row)...) {
 			fmt.Fprintln(out, "  "+line)
 		}
 	}

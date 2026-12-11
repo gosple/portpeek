@@ -49,6 +49,8 @@ try {
     exit 1
 }
 $runtimes = @{}
+# Owning processes whose immediate parent should be described next.
+$parentIds = New-Object 'System.Collections.Generic.HashSet[int]'
 function ReadOwners($ids, $launch) {
     if ($launch) {
         $properties = 'ProcessId','Name','CreationDate','CommandLine'
@@ -69,6 +71,7 @@ function ReadOwners($ids, $launch) {
             if ($detail.started -gt 0 -and $p.Name -match '^(node|javaw?|pythonw?(3(\.[0-9]+)?)?)\.exe$') {
                 $runtimes[[int]$p.ProcessId] = $detail
             }
+            if ($p.ParentProcessId -gt 0) { [void]$parentIds.Add([int]$p.ParentProcessId) }
         }
         [Console]::WriteLine((ConvertTo-Json -InputObject $detail -Compress))
     }
@@ -99,6 +102,34 @@ function ReadBatches($ids, $launch) {
 }
 $owners = @($sockets | Select-Object -ExpandProperty OwningProcess -Unique)
 ReadBatches $owners $false
+# Describe the immediate parent of each owner so the UI can answer "who started
+# this process". Emitted after identities so a failure here never hides one.
+function ReadParents($ids) {
+    $list = @($ids)
+    if ($list.Count -eq 0) { return }
+    $properties = 'ProcessId','Name','CreationDate','CommandLine'
+    for ($i = 0; $i -lt $list.Count; $i += 32) {
+        $end = [Math]::Min($i + 31, $list.Count - 1)
+        $batch = @($list[$i..$end])
+        $filter = ($batch | ForEach-Object { "ProcessId = $_" }) -join ' OR '
+        try {
+            $processes = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property $properties)
+            foreach ($p in $processes) {
+                [Console]::WriteLine((ConvertTo-Json -InputObject @{parentRecord = $true; pid = $p.ProcessId; name = $p.Name; line = $p.CommandLine; started = UtcTicks $p.CreationDate} -Compress))
+            }
+        } catch {
+            foreach ($idToRead in $batch) {
+                try {
+                    $processes = @(Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $idToRead" -Property $properties)
+                    foreach ($p in $processes) {
+                        [Console]::WriteLine((ConvertTo-Json -InputObject @{parentRecord = $true; pid = $p.ProcessId; name = $p.Name; line = $p.CommandLine; started = UtcTicks $p.CreationDate} -Compress))
+                    }
+                } catch {}
+            }
+        }
+    }
+}
+ReadParents @($parentIds)
 # Emit all basic identities before optional launch details. A denial, timeout
 # or process exit during this pass leaves the previous identity intact.
 ReadBatches @($runtimes.Keys) $true`

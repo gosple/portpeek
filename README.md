@@ -44,6 +44,7 @@ When you run `agency/shop` and `studio/shop` at the same time, standard port too
 ### Highlights
 
 - **Project-aware resolution**: Maps listening TCP sockets to working directories, absolute Node/Python script paths, Java JARs, or `.app` bundles.
+- **Launcher attribution (Windows)**: Walks back to the immediate parent that started the listener and shows its name, PID, command line (such as `powershell -File start-backend.ps1`) and start time—so "who launched this?" no longer needs manual digging.
 - **Evidence-first & honest boundaries**: Every match explains *why* it matched. When clues stop at a shared monorepo root or a container forwarder, PortPeek explicitly marks the subproject or backend as unknown instead of guessing.
 - **Read-only by design**: Safe to run anytime—queries never terminate processes or alter network state.
 - **Follow ports & directories**: Pin frequently used ports or parent folders (like `work/studio`) so active services stay at the top of your Mac menu bar or Windows tray preview.
@@ -129,7 +130,7 @@ For complete desktop workflows, theme settings, following parent folders, and ke
 | --- | --- |
 | **macOS** | Uses the built-in `lsof` to list listeners and checks working directories, absolute Node/Python script paths, Java JARs, app bundles and executables. Relative JAR paths resolve against the Java process's working directory. |
 | **Linux** | `/proc/net/tcp` & `tcp6` — resolves socket-holding PIDs and working directories in the current network namespace, verifying absolute launch files when mount views match. |
-| **Windows** | Uses Windows PowerShell to list listeners and their owners. PortPeek checks executables, absolute local Node/Python script paths and Java JARs. For a relative path such as `java -jar target\app.jar`, it checks the process identity before reading that process's working directory. |
+| **Windows** | Uses Windows PowerShell to list listeners and their owners. PortPeek checks executables, absolute local Node/Python script paths and Java JARs. For a relative path such as `java -jar target\app.jar`, it checks the process identity before reading that process's working directory. It also reads the owner's immediate parent so the detail shows who launched it (parent name, PID and command line) plus the process start time. |
 
 <details>
 <summary><strong>Honest boundaries &amp; known limitations</strong></summary>

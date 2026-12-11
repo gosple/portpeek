@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 func regularFile(path string) bool {
@@ -169,4 +170,50 @@ func classifyProject(row listener) projectInfo {
 	}
 	return projectInfo{kind: "unknown", hint: tr("Directory unavailable", "未取得目录"),
 		evidence: []string{unverifiedDirectoryEvidence()}}
+}
+
+// .NET reports process times as 100 ns ticks since 0001-01-01. Windows keeps
+// this value only to prove a process is the socket owner; here it is also
+// turned back into a readable start time.
+const dotNetTicksAtUnixEpoch = 621355968000000000
+
+func listenerStartTime(ticks int64) (time.Time, bool) {
+	if ticks <= dotNetTicksAtUnixEpoch {
+		return time.Time{}, false
+	}
+	since := ticks - dotNetTicksAtUnixEpoch
+	return time.Unix(since/10_000_000, (since%10_000_000)*100).Local(), true
+}
+
+func shortenLine(value string, limit int) string {
+	runes := []rune(value)
+	if limit <= 0 || len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit]) + "…"
+}
+
+// launchEvidence answers "who started this process" for a listener. The parent
+// is only set once its start time proves it predates the listener, so a reused
+// PID is never presented as the launcher.
+func launchEvidence(row listener) []string {
+	var lines []string
+	if started, ok := listenerStartTime(row.started); ok {
+		lines = append(lines, tr("Started  ", "启动时间  ")+started.Format("2006-01-02 15:04:05"))
+	}
+	if row.parentPID > 0 || row.parentName != "" || row.parentLine != "" {
+		name := display(row.parentName)
+		if name == "" {
+			name = tr("unknown process", "进程名未知")
+		}
+		line := tr("Launched by  ", "启动来源  ") + name
+		if row.parentPID > 0 {
+			line += fmt.Sprintf(tr(" (PID %d)", "（PID %d）"), row.parentPID)
+		}
+		if row.parentLine != "" {
+			line += "  ·  " + shortenLine(display(row.parentLine), 400)
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }

@@ -251,14 +251,27 @@ func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string
 		Line          string
 		Started       int64
 		Denied        bool
+		ParentRecord  bool `json:"parentRecord"`
 		launch        windowsLaunch
 		timedListener bool
 	}
 	owners := make(map[int]*owner)
+	// Parent descriptions share the PID namespace with owners, so they are kept
+	// apart from socket owners and only consulted for a verified parent link.
+	type parentInfo struct {
+		Name    string
+		Line    string
+		Started int64
+	}
+	parents := make(map[int]parentInfo)
 	for _, line := range bytes.Split(details, []byte{'\n'}) {
 		var detail owner
 		if json.Unmarshal(line, &detail) == nil && detail.PID != nil {
-			owners[*detail.PID] = &detail
+			if detail.ParentRecord {
+				parents[*detail.PID] = parentInfo{Name: detail.Name, Line: detail.Line, Started: detail.Started}
+			} else {
+				owners[*detail.PID] = &detail
+			}
 		}
 	}
 	rows := make([]listener, 0, len(sockets))
@@ -290,6 +303,14 @@ func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string
 			}
 			row.script, row.packageDir = p.launch.script, p.launch.packageDir
 			row.denied, row.exePath = p.Denied, p.exePath
+			row.started = p.Started
+			// Only link a parent that existed before this listener started. A
+			// recycled PID cannot then be shown as its launcher.
+			if p.Parent > 0 && p.Started > 0 {
+				if parent, ok := parents[p.Parent]; ok && parent.Started > 0 && parent.Started < p.Started {
+					row.parentPID, row.parentName, row.parentLine = p.Parent, parent.Name, parent.Line
+				}
+			}
 		}
 		rows = append(rows, row)
 	}
