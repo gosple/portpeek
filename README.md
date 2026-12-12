@@ -4,11 +4,14 @@
 
 <h1>PortPeek</h1>
 
-<p><strong>Port 3000 is taken — trace local listening TCP ports back to the exact project directory.</strong></p>
+<p><strong>See which project is running on which port.</strong></p>
+
+<p>Look up a local TCP port to see the listening process, its project folder, and how PortPeek identified it.</p>
 
 <p>
   <strong>English</strong> ·
   <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="https://github.com/gosple/portpeek/releases">Download</a> ·
   <a href="docs/guide.md">User Guide</a>
 </p>
 
@@ -26,30 +29,27 @@
 <p align="center">
   <img src="docs/portpeek-demo.gif" alt="PortPeek on Mac lists studio/shop (ports 3000 and 5173) and agency/shop (port 3001) separately. Searching for 3000 finds studio/shop in both the main window and the menu bar." width="760" />
   <br />
-  <sub>Two project folders are named <code>shop</code>. Searching for <code>3000</code> shows that <code>studio/shop</code> is using the port. Select <code>5173</code> to inspect the other process in that folder.</sub>
+  <sub>Both folders are called <code>shop</code>. Both run <code>node</code>. Search for <code>3000</code> to see that <code>studio/shop</code> owns the port and has another service listening on <code>5173</code>.</sub>
 </p>
 
-## Why PortPeek?
+## Find the project behind a port
 
-When you run `agency/shop` and `studio/shop` at the same time, standard port tools only tell you `node` (PID `8421`) is listening on `:3000`. PortPeek bridges the gap between raw sockets and your source tree—without touching or killing anything automatically.
+Search by port in the Mac menu bar or **All listeners** on Windows. In a terminal, run `portpeek 3000`.
 
-| | `lsof` / `netstat` | **PortPeek** |
-| --- | --- | --- |
-| **What you see** | `node`, `PID`, raw address | **Project folder** + port + process + PID |
-| **Same-named repos** | Indistinguishable `node` processes | Disambiguates with parent folder (e.g. `studio/shop` vs `agency/shop`) |
-| **Why it matched** | None | **Verifiable evidence** (working directory, `package.json`, verified script or JAR path) |
-| **Safety** | Manual inspection | **100% read-only** — inspects sockets without modifying or killing processes |
-| **Form factor** | Platform-specific CLI flags | **macOS Menu Bar App**, **Windows Tray App**, **Cross-platform TUI & CLI** |
+- **Tell same-named projects apart.** The desktop apps group listeners by full path, so `studio/shop` and `agency/shop` get separate rows. Select a folder to inspect the process and PID behind each port.
+- **Check the evidence.** See which working directory, `package.json`, or verified launch file led to a match. If the trail ends at a shared repository or container forwarder, PortPeek marks the subproject or backend as unknown.
+- **Follow a port or a folder.** Follow `3000` to see what takes that port. Follow a project folder to find its services even when they switch ports.
 
-### Highlights
+PortPeek reads local TCP listener information without stopping processes or changing network settings.
 
-- **Ranked desktop search and shortcuts**: Search for `80` to see port `80` before `8080`. Right-click to copy an address, port or PID, or open a project in a terminal or editor.
-- **Project-aware resolution**: Maps listening TCP sockets to working directories, absolute Node/Python script paths, Java JARs, or `.app` bundles.
-- **Launcher attribution (Windows)**: Walks back to the immediate parent that started the listener and shows its name, PID, command line (such as `powershell -File start-backend.ps1`) and start time—so "who launched this?" no longer needs manual digging.
-- **Evidence-first & honest boundaries**: Every match explains *why* it matched. When clues stop at a shared monorepo root or a container forwarder, PortPeek explicitly marks the subproject or backend as unknown instead of guessing.
-- **Read-only by design**: Safe to run anytime—queries never terminate processes or alter network state.
-- **Follow ports & directories**: Pin frequently used ports or parent folders (like `work/studio`) so active services stay at the top of your Mac menu bar or Windows tray preview.
-- **Native desktop + TUI + CLI**: Native Swift/AppKit app on macOS, native Win32 desktop/tray app on Windows, and a Bubble Tea TUI + script-friendly CLI across macOS, Windows, and Linux.
+### What’s new in 0.7.0?
+
+> These changes are on `main`. [Build from source](#build-from-source) to try them or [download the latest stable release](https://github.com/gosple/portpeek/releases/latest).
+
+- **Exact ports come first.** Search for `80` in the desktop app and port `80` appears before `8080` and `18080`.
+- **Open a project from the results.** Right-click to copy an address, port, or PID, or open the project folder in a terminal or editor.
+- **Check on followed services.** The Mac menu bar lists followed ports with no visible listener. If a refresh fails, you can still see when the last query succeeded.
+- **Native Windows queries.** Both the desktop app and CLI now call Windows APIs directly without launching PowerShell. Details still show the process start time and immediate parent when available.
 
 ---
 
@@ -59,7 +59,7 @@ When you run `agency/shop` and `studio/shop` at the same time, standard port too
 
 **[Download the latest build from GitHub Releases →](https://github.com/gosple/portpeek/releases)**
 
-All release archives are self-contained—no Go, Python, or Node runtime required.
+Desktop apps are available for macOS and Windows. The terminal version runs on macOS, Windows, and Linux. All packages run without Go, Python, or Node installed.
 
 | Platform | Variant | Archive |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ PortPeek supports English and Simplified Chinese. The desktop apps follow your d
 
 ### 2. Terminal TUI (`portpeek`)
 
-Run `portpeek` in an interactive terminal to open the sorted Bubble Tea list:
+Run `portpeek` in a terminal to browse listeners sorted by port.
 
 | Key | Action |
 | --- | --- |

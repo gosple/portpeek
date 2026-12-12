@@ -4,11 +4,14 @@
 
 <h1>PortPeek</h1>
 
-<p><strong>3000 端口被占了，是哪份代码在跑？从本机 TCP 监听端口反查到具体项目目录。</strong></p>
+<p><strong>端口被占了？一眼看出是哪份代码在跑。</strong></p>
+
+<p>输入端口号，查看本机正在监听的进程、它所在的项目目录，以及判断依据。</p>
 
 <p>
   <a href="README.md">English</a> ·
   <strong>简体中文</strong> ·
+  <a href="https://github.com/gosple/portpeek/releases">下载</a> ·
   <a href="docs/guide.zh-CN.md">详细使用指南</a>
 </p>
 
@@ -26,40 +29,37 @@
 <p align="center">
   <img src="docs/portpeek-demo.zh-CN.gif" alt="Mac 版 PortPeek 将 studio/shop（端口 3000、5173）和 agency/shop（端口 3001）分成两行。主窗口和菜单栏搜索 3000 都能找到 studio/shop。" width="760" />
   <br />
-  <sub>两个项目文件夹都叫 <code>shop</code>。搜 <code>3000</code> 就能看出占用端口的是 <code>studio/shop</code>。点 <code>5173</code> 还能查看同一目录下的另一个进程。</sub>
+  <sub>两个项目都叫 <code>shop</code>，跑的都是 <code>node</code>。搜 <code>3000</code>，就能看到占用端口的是 <code>studio/shop</code>，同一目录还有一个服务在监听 <code>5173</code>。</sub>
 </p>
 
-## 为什么做 PortPeek？
+## 从端口找到项目
 
-同时开着 `agency/shop` 和 `studio/shop` 时，传统工具只会告诉你有个 `node`（PID `8421`）占用了 `3000` 端口。PortPeek 直接帮你把监听端口对应到具体的项目目录——全程只读，不会擅自结束任何进程。
+在 Mac 菜单栏或 Windows「全部监听」里搜端口号。习惯用终端的话，直接运行 `portpeek 3000`。
 
-| | `lsof` / `netstat` | **PortPeek** |
-| --- | --- | --- |
-| **展示信息** | `node`、PID、监听地址 | **项目目录** + 端口 + 进程 + PID |
-| **同名仓库区分** | 一堆无法区分的 `node` 进程 | 同名时自动补全上级目录（如 `studio/shop` vs `agency/shop`） |
-| **可信依据** | 无 | **明确给出判断依据**（工作目录、`package.json`、核实后的脚本或 JAR 路径） |
-| **安全性** | 需人工核对后手动操作 | **100% 只读查询**，不修改系统状态、不自动杀进程 |
-| **使用形态** | 各平台参数不统一的命令行 | **Mac 菜单栏应用**、**Windows 托盘应用**、**全平台终端 TUI 与 CLI** |
+- **区分同名项目。** 桌面版按完整目录路径分组，`studio/shop` 和 `agency/shop` 各占一行。同一目录下的多个端口放在一起，选中后能逐个查看进程和 PID。
+- **核对项目归属。** 打开「判断依据」，查看工作目录、`package.json` 或核实过的启动文件。如果只能定位到共用仓库或容器转发进程，PortPeek 会标明具体子项目或后端未知。
+- **关注常用服务。** 想知道谁占着 `3000`，就关注端口。想在服务换端口后还能找到它，就关注项目目录。
 
-### 核心特性
+PortPeek 只查询本机 TCP 监听情况，不会结束进程或修改网络配置。
 
-- **精准搜索和快捷操作**：搜 `80`，端口 `80` 排在 `8080` 前面。右键可复制监听地址、端口或 PID，也可用终端或编辑器打开项目目录。
-- **直达代码项目目录**：自动关联进程工作目录、Node/Python 绝对脚本路径、Java JAR 包与 `.app` 应用包。
-- **谁启动了这个进程（Windows）**：追溯到占用端口的直接父进程，显示其程序名、PID 与命令行（例如 `powershell -File start-backend.ps1`），并附上进程启动时间；系统不提供时会如实留空，不臆测。
-- **依据可核验、不乱猜**：每条结果都会展示“为什么归属到这里”。线索只够到共用仓库或容器转发进程时，会坦诚标明「具体子项目未知」或「后端未知」。
-- **纯只读设计**：随时打开或融入脚本运行，绝不修改网络配置或终止业务进程。
-- **关注常用端口与目录**：支持收藏高频端口或上级目录（如 `work/studio`），服务重启或换端口后依然在 Mac 菜单栏或 Windows 托盘里置顶展示。
-- **原生桌面端 + 终端双覆盖**：macOS 原生 Swift/AppKit、Windows 原生 Win32 桌面与托盘、macOS/Windows/Linux 全平台 Bubble Tea TUI 与脚本友好的 CLI。
+### 0.7.0 有哪些变化？
+
+> 以下功能已合入 `main` 分支，可[从源码构建](#从源码构建)。下载正式版请前往 [GitHub Releases](https://github.com/gosple/portpeek/releases/latest)。
+
+- **精确端口优先。** 在桌面版搜 `80`，端口 `80` 会排在 `8080` 和 `18080` 前面。
+- **从结果打开项目。** 右键复制监听地址、端口号或 PID，也可以在终端或编辑器中打开项目目录。
+- **查看关注状态。** Mac 菜单栏会列出未监听的关注端口。刷新失败时，仍能看到上次成功查询的时间。
+- **Windows 原生查询。** 桌面版和命令行版都直接调用系统接口，不再启动 PowerShell。详情里仍可查看系统提供的进程启动时间和直接父进程信息。
 
 ---
 
 ## 安装方式
 
-### 桌面版与预编译二进制包
+### 下载桌面版或终端版
 
 **[前往 GitHub Releases 下载最新版本 →](https://github.com/gosple/portpeek/releases)**
 
-所有发行包均为独立可执行程序，无需在本机预先安装 Go、Python 或 Node。
+Mac 和 Windows 都有桌面版。macOS、Windows 和 Linux 都有终端版。下载后解压即可使用，无需安装 Go、Python 或 Node。
 
 | 平台 | 版本类型 | 下载包名 |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ go install github.com/gosple/portpeek@latest
 
 ### 2. 终端交互界面（`portpeek`）
 
-在终端直接输入 `portpeek`，打开按端口号排序的 Bubble Tea 列表：
+在终端输入 `portpeek`，即可浏览按端口号排序的监听列表。
 
 | 快捷键 | 操作 |
 | --- | --- |
