@@ -291,3 +291,34 @@ func TestListenerRefreshPreservesOffscreenSelectionAndScroll(t *testing.T) {
 	v.setSnapshot(append([]snapshotRow{newGroup}, rows...), nil, false)
 	check()
 }
+
+func TestRankedSearchAcrossGroupsAndWithinDirectory(t *testing.T) {
+	rows := []snapshotRow{
+		{ID: "partial", Port: 8080, PID: 11, ProjectKind: "project", ProjectPath: `C:\work\app`},
+		{ID: "exact", Port: 80, PID: 12, ProjectKind: "project", ProjectPath: `C:\work\app`, Address: "::"},
+		{ID: "parent", Port: 18080, PID: 13, ProjectKind: "project", ProjectPath: `C:\work`},
+		{ID: "label", Port: 5001, PID: 14, ProjectKind: "project", ProjectPath: `C:\work\web80`},
+		{ID: "pid", Port: 5002, PID: 808, ProjectKind: "project", ProjectPath: `C:\work\api`},
+		{ID: "system", Port: 80, PID: 16, Name: "svc"},
+	}
+	groups := groupListeners(rows, nil, []int{8080}, " 80 ")
+	var got []string
+	for _, g := range groups {
+		got = append(got, rows[g.orderedMembers()[0]].ID)
+	}
+	if !slices.Equal(got, []string{"exact", "system", "parent", "label", "pid"}) {
+		t.Fatalf("unexpected ranking: %v", got)
+	}
+	text, _ := groups[0].details(rows)
+	if !strings.HasPrefix(text, "[::]:80") || groups[0].PortLabel != "TCP 80, 8080" {
+		t.Fatalf("exact port not promoted: %q, %q", text, groups[0].PortLabel)
+	}
+}
+
+func TestLocalHTTPAction(t *testing.T) {
+	for host, want := range map[string]string{"::": "http://[::1]:3000/", "::1": "http://[::1]:3000/", "0.0.0.0": "http://127.0.0.1:3000/", "127.0.0.2": "http://127.0.0.2:3000/", "192.168.0.1": "", "": "", "example.com": ""} {
+		if got := localHTTPURL(snapshotRow{Address: host, Port: 3000}); got != want {
+			t.Errorf("%q: got %q want %q", host, got, want)
+		}
+	}
+}

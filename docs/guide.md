@@ -24,6 +24,16 @@ Pin the ports and folders you work with every day so they stay at the top of you
 
 ---
 
+## Desktop search and shortcuts
+
+- Search for `80` in the Mac window, menu bar or Windows All Listeners view. Port `80` appears first, followed by partial ports such as `8080`, project names, then processes, PIDs, addresses and paths. Clear the search to restore normal grouping. Windows keeps the selected category. Select All to search across categories.
+- Right-click to copy an address, port or available PID. For multiple listeners choose the endpoint submenu first. Loopback and wildcard listeners offer an HTTP browser shortcut. Wildcards use the local loopback address. Use this only for known HTTP services. PortPeek does not probe protocols.
+- Right-click a project directory to open it in Terminal on Mac or Command Prompt on Windows. Installed VS Code, Cursor and IntelliJ IDEA appear when detected. Windows requires a local drive path and an App Paths registration for editors.
+- On Mac, a check indicates a matching listener, a minus indicates no listener or directory match, and a question mark means the status is unknown. The menu bar lists idle followed ports.
+- The update time reflects the last successful query. A failed refresh leaves the previous results and their timestamp intact.
+
+---
+
 ## Mac Desktop App
 
 ### Install & Launch
@@ -64,7 +74,7 @@ The app bundle includes the query helper and runs natively on Apple silicon and 
 - **Automatic refresh** defaults to once a minute. In **Settings**, choose 5, 10, or 30 seconds, 1 or 5 minutes, or manual refresh only. Saving applies the change immediately. Existing installations keep their saved interval. With automatic refresh enabled, watched targets continue updating while the main window is hidden. The main window and tray both have a refresh button.
 - In the **Interface** section of **Settings**, choose system, light, or dark appearance. Language changes take effect at the next launch.
 - **Hide & quit**: Clicking the window’s **×** button hides the window while keeping the tray icon running. To quit completely, right-click the tray icon and select **Quit PortPeek**.
-- **How Windows detection works**: The desktop app queries the local machine via built-in Windows PowerShell. When only the binary location can be confirmed, details label it **Executable file**. A relative script name or application install directory alone is never treated as proof of a source project.
+- **How Windows detection works**: The desktop app uses native Windows APIs without starting PowerShell. When only the binary location can be confirmed, details label it **Executable file**. A relative script name or application install directory alone is never treated as proof of a source project.
 - **Who launched it**: On Windows, select a row and open **Show evidence** to see the listener's **Started** time and **Launched by** line—the immediate parent's process name, PID and command line (for example `powershell -File start-backend.ps1`). The parent is shown only when its creation time predates the listener, so a reused PID is never mistaken for the launcher; when the command line is unavailable, only the name and PID appear.
 
 ---
@@ -108,7 +118,7 @@ PortPeek never guesses when evidence is ambiguous:
 
 - **macOS** uses the built-in `lsof` to list listeners. PortPeek checks working directories, absolute Node/Python script paths, Java JARs and system-reported `.app` bundles or executables. Standard users may not see services owned by other users.
 - **Linux (`/proc/net/tcp` & `tcp6`)**: Reads sockets in the current network namespace and resolves the owning process and working directory. When the process shares the same mount view and root directory, PortPeek also verifies absolute launch paths. Cross-user permission limits may expose only addresses and ports.
-- **Windows** uses Windows PowerShell to list listeners and owners. PortPeek checks absolute local Node/Python script paths and Java launch files specified with `-jar`. It reads a process's working directory only for a relative JAR path, after checking the PID and creation time. If the JAR cannot be verified, search **All listeners** by port or PID. It also reads the owner's immediate parent and shows **Who launched it** (parent name, PID and command line) plus the process start time under **Show evidence**.
+- **Windows** reads the IPv4 and IPv6 listener tables with `GetExtendedTcpTable` and looks up each owning process by PID. If the process exits or access is denied, the port and PID remain visible. PortPeek checks absolute local Node/Python script paths and Java launch files specified with `-jar`. It reads a process's working directory only for a relative JAR path, after checking the PID and creation time. If the JAR cannot be verified, search **All listeners** by port or PID. It also reads the owner's immediate parent and shows **Who launched it** (parent name, PID and command line) plus the process start time under **Show evidence**.
   For a Vite dev server, PortPeek can show the folder containing `package.json` as the likely project when that file declares Vite, the local Vite launcher can be verified, and the command uses the default root. The path identifies where the project installed Vite. If the command specifies a root or config file, or runs Vite from a shared package cache, the project remains unknown from this evidence.
 - **Relative Java JARs on Windows and macOS** are resolved using the Java process's current working directory. For example, running `java -jar backend/target/app.jar` from the repository root lets PortPeek find `backend/pom.xml` before the repository's `.git` marker. Paths can include `./` and subdirectories. PortPeek skips relative JAR paths containing `..` and, on Windows, paths through symbolic links or junctions. A process that changes its working directory after launch may report a different directory.
 - **Shared monorepos**: When evidence only reaches a repository root shared by multiple apps, PortPeek explicitly marks the specific subproject as unknown.

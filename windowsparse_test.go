@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -208,4 +211,44 @@ func TestWindowsListeningParentApplication(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Decode the recorded snapshots used by the attribution tests only.
+func parseWindowsQuery(output []byte, wantedPort int, verify func(string, string, int, int64) (windowsLaunch, bool), verifyExe func(string) (string, bool)) ([]listener, error) {
+	header, details, _ := bytes.Cut(output, []byte{'\n'})
+	header = bytes.TrimSpace(header)
+	var sockets []struct {
+		Address     string
+		Port        int
+		PID         *int
+		Created     int64
+		ReadStarted int64
+	}
+	if len(header) == 0 || header[0] != '[' || json.Unmarshal(header, &sockets) != nil {
+		return nil, errors.New("invalid socket fixture")
+	}
+	owners := make(map[int]*windowsOwner)
+	parents := make(map[int]windowsParent)
+	for _, line := range bytes.Split(details, []byte{'\n'}) {
+		var detail struct {
+			windowsOwner
+			PID          *int
+			ParentRecord bool
+		}
+		if json.Unmarshal(line, &detail) == nil && detail.PID != nil {
+			if detail.ParentRecord {
+				parents[*detail.PID] = windowsParent{Name: detail.Name, Line: detail.Line, Started: detail.Started}
+			} else {
+				owners[*detail.PID] = &detail.windowsOwner
+			}
+		}
+	}
+	records := make([]windowsSocket, 0, len(sockets))
+	for _, s := range sockets {
+		if s.PID == nil || s.Address == "" || s.Port < 1 || s.Port > 65535 || wantedPort != 0 && s.Port != wantedPort {
+			return nil, errors.New("invalid socket fixture")
+		}
+		records = append(records, windowsSocket{Address: s.Address, Port: s.Port, PID: *s.PID, Created: s.Created, ReadStarted: s.ReadStarted})
+	}
+	return assembleWindowsListeners(records, owners, parents, verify, verifyExe), nil
 }

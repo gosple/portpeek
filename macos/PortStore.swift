@@ -73,6 +73,7 @@ struct ListenerGroup: Identifiable {
     private(set) var rows: [PortRow]
     private(set) var matchCount = 0
     private var firstMatch: PortRow?
+    private var rank = Int.max
     var first: PortRow { rows[0] }
     var preferred: PortRow { firstMatch ?? first }
 
@@ -103,7 +104,7 @@ struct ListenerGroup: Identifiable {
     }
 
     var location: String {
-        if rows.count > 1, case let .directory(path) = id {
+        if case let .directory(path) = id, rows.count > 1 || first.projectKind == "project" {
             return (path as NSString).abbreviatingWithTildeInPath
         }
         if rows.count > 1, first.group == .processes, first.projectKind != "forwarder",
@@ -118,10 +119,10 @@ struct ListenerGroup: Identifiable {
         var indices = [ID: Int]()
         for row in rows {
             let id = ID(row)
-            let matches = term.isEmpty || row.matches(term)
+            let rank = row.searchRank(term)
             // Searching a directory finds the group and opens the matching endpoint,
             // while leaving its other listeners available in the selector.
-            if !matches {
+            if rank == nil {
                 guard case .directory = id else { continue }
             }
             let index: Int
@@ -133,12 +134,15 @@ struct ListenerGroup: Identifiable {
                 groups.append(ListenerGroup(id: id, rows: []))
             }
             groups[index].rows.append(row)
-            if matches {
+            if let rank {
                 groups[index].matchCount += 1
-                if !term.isEmpty && groups[index].firstMatch == nil { groups[index].firstMatch = row }
+                if !term.isEmpty && rank < groups[index].rank {
+                    groups[index].rank = rank
+                    groups[index].firstMatch = row
+                }
             }
         }
-        return term.isEmpty ? groups : groups.filter { $0.matchCount > 0 }
+        return term.isEmpty ? groups : groups.filter { $0.matchCount > 0 }.sorted { $0.rank < $1.rank }
     }
 
     // Only visible directories participate, so a search or section never gains extra rows.
@@ -245,6 +249,7 @@ final class PortStore: ObservableObject {
     @Published var selectedID: String?
     @Published var search = "" { didSet { selectVisibleRow(requireMatch: true) } }
     @Published var scope: ListScope = .all { didSet { selectVisibleRow() } }
+    @Published private(set) var lastRead: Date?
     @Published private(set) var loading = false
     @Published private(set) var errorMessage: String?
 
@@ -266,6 +271,18 @@ final class PortStore: ObservableObject {
         self.followedDirectories = defaults.stringArray(forKey: Self.directoriesKey) ?? []
         let savedPorts = defaults.array(forKey: Self.portsKey) ?? []
         self.followedPorts = Set(savedPorts.compactMap { $0 as? Int }.filter { (1...65535).contains($0) })
+    }
+
+    var listeningPorts: Set<Int> { Set(rows.map(\.port)) }
+
+    var idleFollowedPorts: [Int] {
+        guard lastRead != nil, errorMessage == nil, !loading else { return [] }
+        return followedPorts.subtracting(listeningPorts).sorted()
+    }
+
+    func directoryHasListener(_ path: String) -> Bool? {
+        guard let id = directoryIDs[path] else { return nil }
+        return directoriesByPath.values.contains { $0.identity == id || $0.ancestors.contains(id) }
     }
 
     var hasFollows: Bool { !followedDirectories.isEmpty || !followedPorts.isEmpty }
@@ -340,6 +357,7 @@ final class PortStore: ObservableObject {
         search.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    var isSearching: Bool { !searchTerm.isEmpty }
     var activeScope: ListScope { searchTerm.isEmpty ? scope : .all }
 
     private func scopeIncludes(_ row: PortRow) -> Bool {
@@ -352,17 +370,17 @@ final class PortStore: ObservableObject {
 
     var visibleGroups: [ListenerGroup] {
         let candidates = activeScope == .all ? rows : rows.filter(scopeIncludes)
-        return ListenerGroup.parentsBeforeChildren(ListenerGroup.grouped(candidates, matching: searchTerm))
+        let groups = ListenerGroup.grouped(candidates, matching: searchTerm)
+        return searchTerm.isEmpty ? ListenerGroup.parentsBeforeChildren(groups) : groups
     }
 
     private func selectVisibleRow(preferredGroup: ListenerGroup.ID? = nil, requireMatch: Bool = false) {
         let groups = visibleGroups
-        for group in groups {
-            if let row = group.rows.first(where: { $0.id == selectedID }) {
-                if requireMatch && !row.matches(searchTerm) { selectedID = group.preferred.id }
-                return
-            }
+        if requireMatch && isSearching {
+            selectedID = groups.first?.preferred.id
+            return
         }
+        if groups.contains(where: { $0.rows.contains(where: { $0.id == selectedID }) }) { return }
         let siblingGroup = preferredGroup.flatMap { id in groups.first { $0.id == id } }
         selectedID = (siblingGroup ?? groups.first)?.preferred.id
     }
@@ -481,6 +499,7 @@ final class PortStore: ObservableObject {
                     for (path, identity) in zip(watchedPaths, watchedIDs) where self.followedDirectories.contains(path) {
                         self.directoryIDs[path] = identity
                     }
+                    self.lastRead = Date()
                     self.applyRows(snapshot)
                     self.refreshIcons(for: snapshot)
                 } else if child.terminationStatus == 0 {

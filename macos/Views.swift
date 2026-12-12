@@ -76,10 +76,26 @@ extension PortRow {
         return URL(fileURLWithPath: path, isDirectory: isDirectory.boolValue)
     }
 
-    func matches(_ term: String) -> Bool {
-        term.isEmpty || [endpoint, name, pidLabel, projectHint, projectPath ?? "", projectLabel, sourceLabel, location, iconPath ?? ""].contains {
-            $0.localizedCaseInsensitiveContains(term)
+    // Only offer a browser action for local listeners. TCP does not imply HTTP.
+    var localHTTPURL: URL? {
+        let host: String
+        switch address {
+        case "*", "0.0.0.0": host = "127.0.0.1"
+        case "::", "::1", "[::]", "[::1]": host = "[::1]"
+        default:
+            var ip = in_addr()
+            guard address.hasPrefix("127."), inet_pton(AF_INET, address, &ip) == 1 else { return nil }
+            host = address
         }
+        return URL(string: "http://\(host):\(port)/")
+    }
+
+    func searchRank(_ term: String) -> Int? {
+        if term.isEmpty || String(port) == term { return 0 }
+        if String(port).contains(term) { return 1 }
+        if group == .projects && projectLabel.localizedCaseInsensitiveContains(term) { return 2 }
+        return [endpoint, name, pidLabel, projectHint, projectPath ?? "", projectLabel, sourceLabel, location, iconPath ?? ""]
+            .contains { $0.localizedCaseInsensitiveContains(term) } ? 3 : nil
     }
 }
 
@@ -90,6 +106,7 @@ enum PortTheme {
     static let muted = adaptive(0x606069, 0xb7b7c1)
     static let line = adaptive(0xe3e3e8, 0x3b3b42)
     static let accent = adaptive(0x4f46e5, 0xb3abff)
+    static let active = adaptive(0x16734f, 0x7de0b6)
     static let selection = adaptive(0xecebfb, 0x353247)
 
     private static func adaptive(_ light: Int, _ dark: Int) -> Color {
@@ -111,8 +128,23 @@ extension View {
     }
 
     @MainActor
-    func listenerFollowMenu(for row: PortRow, ports: [Int], store: PortStore) -> some View {
+    func listenerMenu(for row: PortRow, ports: [Int], store: PortStore, listeners: [PortRow] = []) -> some View {
         contextMenu {
+            if listeners.count > 1 {
+                ForEach([row] + listeners.filter { $0.id != row.id }) { entry in
+                    Menu {
+                        EndpointActions(row: entry)
+                    } label: {
+                        Text(verbatim: "\(entry.endpoint) · \(entry.processLabel) · PID \(entry.pidLabel)")
+                    }
+                }
+            } else {
+                EndpointActions(row: row)
+            }
+            if row.group == .projects, let directory = row.revealURL {
+                DirectoryActions(directory: directory)
+            }
+            Divider()
             if let target = store.followTarget(for: row) {
                 if let path = target.directlyFollowedPath {
                     Button("Unfollow this directory") { store.removeFollowedDirectory(path) }
@@ -134,6 +166,48 @@ extension View {
                 }
             } else {
                 PortFollowMenuItem(port: row.port, store: store)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct EndpointActions: View {
+    let row: PortRow
+
+    var body: some View {
+        Button("Copy address") { copy(row.endpoint) }
+        Button("Copy port") { copy(String(row.port)) }
+        if row.pid > 0 { Button("Copy PID") { copy(String(row.pid)) } }
+        if let url = row.localHTTPURL {
+            Button("Open in browser (HTTP)") { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    private func copy(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+    }
+}
+
+@MainActor
+private struct DirectoryActions: View {
+    let directory: URL
+
+    var body: some View {
+        Divider()
+        launch("Open in Terminal", "com.apple.Terminal")
+        launch("Open in VS Code", "com.microsoft.VSCode")
+        launch("Open in Cursor", "com.todesktop.230313mzl4w4u92")
+        launch("Open in IntelliJ IDEA", "com.jetbrains.intellij", "com.jetbrains.intellij.ce")
+    }
+
+    @ViewBuilder private func launch(_ title: LocalizedStringKey, _ ids: String...) -> some View {
+        if let app = ids.lazy.compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }).first {
+            Button(title) {
+                NSWorkspace.shared.open([directory], withApplicationAt: app, configuration: .init()) { _, error in
+                    if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
+                }
             }
         }
     }
@@ -266,8 +340,18 @@ struct WindowContent: View {
                     }
                     .portPanel()
                 }
+                HStack(spacing: 6) {
+                    if store.lastRead != nil {
+                        let count = groups.reduce(0) { $0 + $1.matchCount }
+                        Text(verbatim: store.isSearching ? AppText.matches(count) : AppText.listeners(count))
+                            .font(.caption).foregroundStyle(PortTheme.muted).monospacedDigit()
+                    }
+                    Spacer()
+                    LastReadLabel(store: store)
+                }
+                .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 16)
+            .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
         }
         .background(PortTheme.canvas)
         .ignoresSafeArea(.container, edges: .top)
@@ -299,6 +383,7 @@ private struct FollowManager: View {
     @ViewState private var portText = ""
 
     var body: some View {
+        let activePorts = store.listeningPorts
         let port = PortStore.validPort(portText)
         let alreadyFollowed = port.map(store.followedPorts.contains) ?? false
         VStack(alignment: .leading, spacing: 2) {
@@ -307,7 +392,7 @@ private struct FollowManager: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 4) {
                         ForEach(store.followedPorts.sorted(), id: \.self) { number in
-                            followedItem(String(number), description: String(localized: "port \(String(number))")) {
+                            followedItem(String(number), active: activePorts.contains(number), description: String(localized: "port \(String(number))")) {
                                 store.setPort(number, followed: false)
                             }
                         }
@@ -330,7 +415,7 @@ private struct FollowManager: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 4) {
                         ForEach(store.followedDirectories, id: \.self) { path in
-                            followedItem((path as NSString).abbreviatingWithTildeInPath, description: String(localized: "directory \(path)")) {
+                            followedItem((path as NSString).abbreviatingWithTildeInPath, active: store.directoryHasListener(path), directory: true, description: String(localized: "directory \(path)")) {
                                 store.removeFollowedDirectory(path)
                             }
                         }
@@ -344,8 +429,15 @@ private struct FollowManager: View {
         .padding(.horizontal, 10).padding(.vertical, 4).portPanel()
     }
 
-    private func followedItem(_ title: String, description: String, remove: @escaping () -> Void) -> some View {
-        HStack(spacing: 4) {
+    private func followedItem(_ title: String, active: Bool?, directory: Bool = false,
+                              description: String, remove: @escaping () -> Void) -> some View {
+        let known = store.errorMessage == nil && store.lastRead != nil && !store.loading && active != nil
+        let status = !known ? String(localized: "Unknown status") : active == true ? String(localized: "Listening")
+            : directory ? String(localized: "No match") : String(localized: "No listener")
+        return HStack(spacing: 4) {
+            Image(systemName: !known ? "questionmark.circle" : active == true ? "checkmark.circle.fill" : "minus.circle")
+                .foregroundStyle(known && active == true ? PortTheme.active : PortTheme.muted)
+                .accessibilityLabel(status)
             Text(verbatim: title).font(.callout).lineLimit(1).truncationMode(.middle)
             Button(action: remove) {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(PortTheme.muted)
@@ -355,7 +447,7 @@ private struct FollowManager: View {
         .frame(maxWidth: 260)
         .padding(.horizontal, 6).padding(.vertical, 2)
         .background(PortTheme.canvas, in: RoundedRectangle(cornerRadius: 5))
-        .help(description)
+        .help(description + " · " + status)
     }
 
     private func addPort() {
@@ -453,7 +545,9 @@ private struct ListenerResults: View {
                     }
                 }
                 List(selection: selection) {
-                    if case .group = store.activeScope {
+                    if store.isSearching {
+                        groupRows(groups, selectedID: selectedGroupID)
+                    } else if case .group = store.activeScope {
                         groupRows(groups, selectedID: selectedGroupID)
                     } else {
                         ForEach(RowGroup.allCases, id: \.self) { category in
@@ -498,9 +592,26 @@ private struct ListenerResults: View {
                         .padding(.horizontal, -8)
                 }
                 .listRowInsets(EdgeInsets())
-                .listenerFollowMenu(for: group.first, ports: group.ports, store: store)
+                .listenerMenu(for: group.preferred, ports: group.ports, store: store, listeners: group.rows)
                 .tag(group.id).id(group.id)
         }
+    }
+}
+
+struct PortBadge: View {
+    let group: ListenerGroup
+    let limit: Int
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach((1...limit).reversed(), id: \.self) { count in
+                Text(verbatim: group.portSummary(limit: count)).fixedSize()
+            }
+        }
+        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+        .foregroundStyle(PortTheme.accent)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(PortTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -511,14 +622,13 @@ private struct ListenerSummary: View {
     let wide: Bool
 
     var body: some View {
-        let row = group.first
-        let ports = group.portSummary(limit: wide ? 4 : 2)
+        let row = group.preferred
         let allPorts = group.ports.map(String.init).joined(separator: AppText.listSeparator)
         HStack(spacing: ListenerColumns.spacing) {
             ListenerIcon(row: row, icon: icon)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(verbatim: group.title).font(.headline)
+                    Text(verbatim: group.title).font(.system(size: 13, weight: .semibold))
                     if followedCount > 0 {
                         let allFollowed = followedCount == group.rows.count
                         let label = allFollowed ? String(localized: "Followed") : String(localized: "Followed in this group: \(followedCount)")
@@ -531,7 +641,7 @@ private struct ListenerSummary: View {
                     if group.rows.count > 1 {
                         Text(verbatim: AppText.listeners(group.rows.count)).fixedSize()
                     }
-                    Text(verbatim: group.location)
+                    Text(verbatim: group.location).help(group.location)
                 }
                 .font(.caption).foregroundStyle(PortTheme.muted)
             }
@@ -541,12 +651,7 @@ private struct ListenerSummary: View {
                     .font(.callout).foregroundStyle(PortTheme.muted)
                     .frame(width: ListenerColumns.processWidth, alignment: .leading)
             }
-            Text(verbatim: ports)
-                .font(.system(.callout, design: .monospaced).weight(.semibold))
-                .minimumScaleFactor(0.88)
-                .foregroundStyle(PortTheme.accent)
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(PortTheme.accent.opacity(0.08), in: Capsule())
+            PortBadge(group: group, limit: wide ? 4 : 2)
                 .frame(width: ListenerColumns.portWidth(wide: wide), alignment: .trailing)
                 .accessibilityLabel(String(localized: "Ports: \(allPorts)"))
                 .help(allPorts)
@@ -581,7 +686,7 @@ private struct ListenerSelector: View {
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(row.id == selectedID ? .isSelected : [])
                             .help("\(row.endpoint) · \(row.processLabel) · PID \(row.pidLabel)")
-                            .listenerFollowMenu(for: row, ports: [row.port], store: store)
+                            .listenerMenu(for: row, ports: [row.port], store: store)
                             .id(row.id)
                         }
                     }
@@ -607,7 +712,7 @@ private struct ListenerDetail: View {
                 ListenerIcon(row: row, icon: store.icon(for: row))
                 Text(verbatim: row.endpoint)
                     .font(.system(.headline, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                    .listenerFollowMenu(for: row, ports: [row.port], store: store)
+                    .listenerMenu(for: row, ports: [row.port], store: store)
                 Text(verbatim: "\(row.processLabel) · PID \(row.pidLabel)")
                     .font(.callout).foregroundStyle(PortTheme.muted).lineLimit(1)
                 Spacer(minLength: 4)
@@ -670,6 +775,21 @@ struct PortSettingsButton: View {
 }
 
 @MainActor
+struct LastReadLabel: View {
+    @ObservedObject var store: PortStore
+    var body: some View {
+        if let date = store.lastRead {
+            let stamp = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .numeric, time: .standard)
+            Label {
+                Text("Updated \(stamp)")
+            } icon: {
+                Image(systemName: store.errorMessage == nil ? "clock" : "exclamationmark.triangle")
+            }.monospacedDigit().font(.caption).foregroundStyle(PortTheme.muted)
+                .lineLimit(1).help(date.formatted(date: .complete, time: .standard))
+        }
+    }
+}
+
 struct RefreshControl: View {
     @ObservedObject var store: PortStore
 

@@ -54,7 +54,7 @@ type desktopListenerGroup struct {
 	Members, Ports                            []int
 	Followed                                  bool
 	matches                                   []int
-	priority                                  int
+	priority, rank                            int
 }
 
 func listenerGroupPath(r snapshotRow) string {
@@ -124,18 +124,28 @@ func listenerEndpoint(r snapshotRow) string {
 	return net.JoinHostPort(r.Address, strconv.Itoa(r.Port))
 }
 
-func listenerMatches(r snapshotRow, term string) bool {
+func listenerSearchRank(r snapshotRow, term string) int {
+	port := strconv.Itoa(r.Port)
+	switch {
+	case port == term:
+		return 0
+	case strings.Contains(port, term):
+		return 1
+	case groupCategory(r) == listenerDirectories && strings.Contains(strings.ToLower(listenerGroupTitle(r)), term):
+		return 2
+	}
 	for _, field := range []string{listenerGroupTitle(r), viewOwner(r), "PID " + strconv.Itoa(r.PID), "TCP " + strconv.Itoa(r.Port), listenerEndpoint(r), desktopProjectPath(r), r.ApplicationPath, r.ProjectLabel} {
 		if strings.Contains(strings.ToLower(field), term) {
-			return true
+			return 3
 		}
 	}
-	return false
+	return -1
 }
 
 func groupListeners(rows []snapshotRow, watched []string, ports []int, term string) []desktopListenerGroup {
 	term = strings.ToLower(strings.TrimSpace(term))
 	byID := make(map[string]int)
+	ranks := make([]int, len(rows))
 	var groups []desktopListenerGroup
 	for i, r := range rows {
 		id := listenerGroupID(r)
@@ -158,8 +168,11 @@ func groupListeners(rows []snapshotRow, watched []string, ports []int, term stri
 		g := &groups[index]
 		g.Members = append(g.Members, i)
 		g.processIcon.include(r, len(g.Members) == 1)
-		if term != "" && listenerMatches(r, term) {
-			g.matches = append(g.matches, i)
+		if term != "" {
+			ranks[i] = listenerSearchRank(r, term)
+			if ranks[i] >= 0 {
+				g.matches = append(g.matches, i)
+			}
 		}
 		if !strings.EqualFold(g.Path, listenerGroupPath(r)) {
 			g.Path = ""
@@ -177,6 +190,8 @@ func groupListeners(rows []snapshotRow, watched []string, ports []int, term stri
 		g.Ports = slices.Compact(g.Ports)
 		lead := rows[g.Members[0]]
 		if len(g.matches) != 0 {
+			slices.SortStableFunc(g.matches, func(a, b int) int { return cmp.Compare(ranks[a], ranks[b]) })
+			g.rank = ranks[g.matches[0]]
 			lead = rows[g.matches[0]]
 		}
 		displayPorts := g.Ports
@@ -231,6 +246,9 @@ func groupListeners(rows []snapshotRow, watched []string, ports []int, term stri
 		count++
 	}
 	orderDirectoryFamilies(groups[:count])
+	if term != "" {
+		slices.SortStableFunc(groups, func(a, b desktopListenerGroup) int { return cmp.Compare(a.rank, b.rank) })
+	}
 	return groups
 }
 
@@ -294,9 +312,9 @@ func (g desktopListenerGroup) contains(rows []snapshotRow, id string) bool {
 	return false
 }
 
-func (g desktopListenerGroup) details(rows []snapshotRow) (string, string) {
+func (g desktopListenerGroup) orderedMembers() []int {
 	members := g.Members
-	if len(g.matches) > 0 && len(g.matches) < len(members) {
+	if len(g.matches) > 0 {
 		members = slices.Clone(g.matches)
 		matchSet := make(map[int]bool, len(g.matches))
 		for _, index := range g.matches {
@@ -308,6 +326,11 @@ func (g desktopListenerGroup) details(rows []snapshotRow) (string, string) {
 			}
 		}
 	}
+	return members
+}
+
+func (g desktopListenerGroup) details(rows []snapshotRow) (string, string) {
+	members := g.orderedMembers()
 	var endpoints, evidence []string
 	seen := make(map[string]bool)
 	for _, i := range members {

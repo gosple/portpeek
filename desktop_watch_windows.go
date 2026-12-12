@@ -367,6 +367,12 @@ func (v *desktopView) showRowWatchMenu(point win.POINT) {
 		}
 		appendDesktopItem(menu, 0, hint, win.MF_GRAYED)
 	}
+	actions := listenerActions{owner: v.parent, first: firstGroupPort + len(ports)}
+	for _, i := range group.orderedMembers() {
+		actions.endpoint(menu, v.rows[i], len(group.Members) > 1)
+	}
+	actions.directory(menu, path)
+	appendDesktopItem(menu, 0, "", win.MF_SEPARATOR)
 	previous := slices.Clone(v.ports)
 	addGroupPortMenu(menu, ports, previous)
 	const toggle = 1
@@ -379,6 +385,10 @@ func (v *desktopView) showRowWatchMenu(point win.POINT) {
 		v.setDirectoryWatched(path, direct < 0)
 	} else if index := int(cmd) - firstGroupPort; index >= 0 && index < len(ports) {
 		v.setPortWatched(ports[index], !slices.Contains(previous, ports[index]))
+	} else if index := int(cmd) - actions.first; index >= 0 && index < len(actions.commands) {
+		if !actions.commands[index]() {
+			win.MessageBox(v.parent, viewUTF16(tr("Could not complete the selected action.", "无法完成所选操作。")), viewUTF16("PortPeek"), win.MB_ICONERROR|win.MB_OK)
+		}
 	}
 }
 

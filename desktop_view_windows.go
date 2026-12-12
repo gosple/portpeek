@@ -570,7 +570,11 @@ func (v *desktopView) command(wParam, lParam uintptr) {
 		return
 	}
 	if !v.updating && uint16(wParam) == viewSearchID && uint16(wParam>>16) == win.EN_CHANGE && win.HWND(lParam) == v.search {
-		v.rebuild(v.selected)
+		if strings.TrimSpace(viewGetText(v.search)) != "" {
+			v.rebuild("")
+		} else {
+			v.rebuild(v.selected)
+		}
 	}
 }
 

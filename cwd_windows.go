@@ -26,9 +26,7 @@ func windowsProcessDirectory(pid int, started int64) (string, error) {
 	if err := windows.GetProcessTimes(h, &created, &exit, &kernel, &user); err != nil {
 		return "", err
 	}
-	// CIM truncates the native creation timestamp to microseconds.
-	const unixEpochTicks = 621355968000000000 // .NET ticks at 1970-01-01 UTC
-	if (started-unixEpochTicks)/10 != created.Nanoseconds()/1000 {
+	if started != processTicks(created) {
 		return "", windows.ERROR_INVALID_DATA
 	}
 

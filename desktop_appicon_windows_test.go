@@ -19,7 +19,7 @@ func TestDesktopAppIconFromExecutableAndRuntimeAssets(t *testing.T) {
 	}
 	var cache desktopAppIconCache
 	defer cache.destroy()
-	exe := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+	exe := filepath.Join(system, "cmd.exe")
 	for _, size := range []int32{26, 39} {
 		for _, kind := range []string{"node", "java", "python", "exe"} {
 			var icon win.HICON

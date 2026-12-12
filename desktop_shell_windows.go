@@ -120,7 +120,7 @@ func runDesktopInstance(className, watchKey string, load func(context.Context) (
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	defer func() {
 		s.cancel()
-		s.worker.Wait() // Let CommandContext stop and reap PowerShell before exiting.
+		s.worker.Wait() // Wait for the native query worker to release process handles.
 	}()
 	instance := win.GetModuleHandle(nil)
 	classIcon := win.LoadIcon(instance, win.MAKEINTRESOURCE(1))

@@ -293,7 +293,7 @@ func (p *trayPanel) paintList(ptr uintptr) uintptr {
 		case "changed", "unknown":
 			fg, bg = c.Amber, c.AmberSoft
 		}
-		left := p.badge(draw.Hdc, win.RECT{Left: r.Left, Top: r.Top, Right: r.Right - dp(10), Bottom: r.Bottom}, target.State, fg, bg, false)
+		left := p.badge(draw.Hdc, win.RECT{Left: r.Left, Top: r.Top, Right: r.Right - dp(10), Bottom: r.Bottom - dp(20)}, target.State, fg, bg, false)
 		label := win.RECT{Left: tile.Right + dp(9), Top: cy - dp(19), Right: max(tile.Right+dp(10), left-dp(8)), Bottom: cy + dp(1)}
 		drawLabel(draw.Hdc, label, target.Label, p.headingFont, c.Text, trayTextFlags)
 		detail := target.Summary
@@ -304,7 +304,13 @@ func (p *trayPanel) paintList(ptr uintptr) uintptr {
 			detail = tr("Waiting for a successful read", "等待成功读取")
 		}
 		label.Top, label.Bottom = cy+dp(1), cy+dp(19)
-		drawLabel(draw.Hdc, label, detail, p.smallFont, c.Muted, trayTextFlags)
+		// The status badge only occupies the title line.
+		label.Right = r.Right - dp(10)
+		flags := uint32(trayTextFlags)
+		if detail == target.Path {
+			flags = flags&^win.DT_END_ELLIPSIS | win.DT_PATH_ELLIPSIS
+		}
+		drawLabel(draw.Hdc, label, detail, p.smallFont, c.Muted, flags)
 		if selection&win.LVIS_FOCUSED != 0 && win.GetFocus() == p.list && desktopHighContrast() {
 			win.DrawFocusRect(draw.Hdc, &r)
 		}

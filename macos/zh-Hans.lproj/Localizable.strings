@@ -93,3 +93,16 @@
 "match.count" = "%ld 条匹配";
 "port %@" = "端口 %@";
 "scope.followed" = "关注";
+"Updated %@" = "更新于 %@";
+"Copy address" = "复制监听地址";
+"Copy port" = "复制端口号";
+"Copy PID" = "复制 PID";
+"Open in browser (HTTP)" = "在浏览器打开（HTTP）";
+"Open in Terminal" = "在终端打开";
+"Open in VS Code" = "在 VS Code 打开";
+"Open in Cursor" = "在 Cursor 打开";
+"Open in IntelliJ IDEA" = "在 IntelliJ IDEA 打开";
+"No listener" = "未监听";
+"Listening" = "监听中";
+"No match" = "未发现匹配";
+"Unknown status" = "状态未知";

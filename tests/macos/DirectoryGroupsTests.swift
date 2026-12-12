@@ -74,6 +74,44 @@ private enum DirectoryGroupsTests {
         store.scope = .group(.projects)
     }
 
+    @MainActor private static func testRankedSearch(_ store: PortStore) async throws {
+        store.scope = .all
+        store.setPort(8080, followed: true)
+        try await load([
+            row("partial", 8080, 11, "node", "project", "/work/app"),
+            row("exact", 80, 12, "java", "project", "/work/app", "::"),
+            row("another", 18080, 13, "node", "project", "/work"),
+            row("label", 5001, 14, "python", "project", "/work/web80", "0.0.0.0"),
+            row("pid", 5002, 808, "java", "project", "/work/api", "192.168.0.1"),
+            row("system", 80, 16, "service", "unknown", "")
+        ], into: store)
+        store.selectedID = "partial"
+        store.search = " 80 "
+        let groups = store.visibleGroups
+        try check(groups.map { $0.preferred.id } == ["exact", "system", "another", "label", "pid"],
+                  "Category, parent or follow priority overrode search rank")
+        try check(store.selectedID == "exact" && groups[0].matchCount == 2 &&
+                  groups[0].portSummary(limit: 1).hasPrefix("80 +"), "Exact endpoint was not promoted")
+        try check(groups[0].preferred.localHTTPURL?.absoluteString == "http://[::1]:80/" &&
+                  groups[3].preferred.localHTTPURL?.absoluteString == "http://127.0.0.1:5001/" &&
+                  groups[4].preferred.localHTTPURL == nil, "Browser action must stay local")
+        store.setPort(6379, followed: true)
+        try check(store.idleFollowedPorts == [6379], "A listening port was reported idle")
+        let read = store.lastRead
+        store.search = ""
+        store.setPort(8080, followed: false)
+        try check(read != nil && store.lastRead == read, "Local changes must not advance the refresh time")
+        try Data("invalid".utf8).write(to: fixture, options: .atomic)
+        store.refresh()
+        for _ in 0..<500 where store.loading { try await Task.sleep(nanoseconds: 20_000_000) }
+        try check(store.errorMessage != nil && store.lastRead == read && store.rows.count == 6,
+                  "Failed refresh changed the last successful snapshot")
+        try check(store.idleFollowedPorts.isEmpty, "A failed query must never mark a port idle")
+        try await load([], into: store)
+        try check(store.idleFollowedPorts == [6379], "An empty successful snapshot must show idle ports")
+        print("PASS: search ranking, local browser targets and last successful refresh")
+    }
+
     @MainActor static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--snapshot-json" {
             FileHandle.standardOutput.write(try Data(contentsOf: fixture))
@@ -146,6 +184,7 @@ private enum DirectoryGroupsTests {
         try check(store.visibleGroups.first(where: { $0.id == group.id })?.rows.count == 2,
                   "Different directory evidence kinds split the restarted group")
         try await testDirectoryOrder(store)
+        try await testRankedSearch(store)
         print("PASS: macOS flat directory order, component boundaries, search and followed sections")
         print("PASS: macOS directory groups, per-listener details, search, follows and refresh")
     }

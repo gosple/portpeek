@@ -43,6 +43,7 @@ When you run `agency/shop` and `studio/shop` at the same time, standard port too
 
 ### Highlights
 
+- **Ranked desktop search and shortcuts**: Search for `80` to see port `80` before `8080`. Right-click to copy an address, port or PID, or open a project in a terminal or editor.
 - **Project-aware resolution**: Maps listening TCP sockets to working directories, absolute Node/Python script paths, Java JARs, or `.app` bundles.
 - **Launcher attribution (Windows)**: Walks back to the immediate parent that started the listener and shows its name, PID, command line (such as `powershell -File start-backend.ps1`) and start time—so "who launched this?" no longer needs manual digging.
 - **Evidence-first & honest boundaries**: Every match explains *why* it matched. When clues stop at a shared monorepo root or a container forwarder, PortPeek explicitly marks the subproject or backend as unknown instead of guessing.
@@ -130,7 +131,7 @@ For complete desktop workflows, theme settings, following parent folders, and ke
 | --- | --- |
 | **macOS** | Uses the built-in `lsof` to list listeners and checks working directories, absolute Node/Python script paths, Java JARs, app bundles and executables. Relative JAR paths resolve against the Java process's working directory. |
 | **Linux** | `/proc/net/tcp` & `tcp6` — resolves socket-holding PIDs and working directories in the current network namespace, verifying absolute launch files when mount views match. |
-| **Windows** | Uses Windows PowerShell to list listeners and their owners. PortPeek checks executables, absolute local Node/Python script paths and Java JARs. For a relative path such as `java -jar target\app.jar`, it checks the process identity before reading that process's working directory. It also reads the owner's immediate parent so the detail shows who launched it (parent name, PID and command line) plus the process start time. |
+| **Windows** | Reads listeners and owners through native Windows APIs without starting PowerShell. PortPeek checks executables, absolute local Node/Python script paths and Java JARs. For a relative path such as `java -jar target\app.jar`, it checks the process identity before reading that process's working directory. It also reads the owner's immediate parent so the detail shows who launched it (parent name, PID and command line) plus the process start time. |
 
 <details>
 <summary><strong>Honest boundaries &amp; known limitations</strong></summary>

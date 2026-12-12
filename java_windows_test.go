@@ -26,7 +26,7 @@ func javaProjectFixture(t *testing.T) (project, jar string) {
 	return project, jar
 }
 
-// Exercise the production consumer of the CIM rows, including local file
+// Exercise the production consumer of the process records, including local file
 // verification and the fallback to the JVM executable.
 func javaListenerSnapshot(t *testing.T, exe string, args ...string) snapshotRow {
 	t.Helper()
@@ -84,7 +84,7 @@ func TestWindowsJavaJarAttribution(t *testing.T) {
 }
 
 // Use a real, accessible process handle even on a machine without a JDK.
-// The CIM fixture supplies the Java command line, PID and creation timestamp.
+// The fixture supplies the Java command line, PID and creation timestamp.
 func currentOwnerTicks(t *testing.T) int64 {
 	t.Helper()
 	var created, exit, kernel, user windows.Filetime
@@ -92,7 +92,7 @@ func currentOwnerTicks(t *testing.T) int64 {
 		t.Fatal(err)
 	}
 	ticks := int64(created.HighDateTime)<<32 + int64(created.LowDateTime) + 504911232000000000
-	return ticks - ticks%10
+	return ticks
 }
 
 func TestWindowsRelativeJarRequiresMatchingOwnerAndLocalFile(t *testing.T) {

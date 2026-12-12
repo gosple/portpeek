@@ -425,10 +425,14 @@ func (v *desktopView) paintRow(dc win.HDC, p desktopPalette, row win.RECT, index
 	var title, summary, tag, icon string
 	var source listenerIconSource
 	chipColor, chipBG := p.Muted, p.Subtle
+	chipFont := v.labelFont
+	followed, folderPath := false, false
 	if v.all {
 		g := v.groups[v.visible[index]]
 		title, summary, tag, icon = g.Title, v.groupSummary(g), g.PortLabel, g.Icon
 		source = g.processIcon
+		followed, folderPath = g.Followed, g.Path != "" && g.Summary == g.Path
+		chipColor, chipBG, chipFont = p.Accent, p.AccentSoft, v.headingFont
 	} else {
 		item := v.items[v.visible[index]]
 		title, summary, tag = item.Label, item.Summary, item.State
@@ -448,13 +452,24 @@ func (v *desktopView) paintRow(dc win.HDC, p desktopPalette, row win.RECT, index
 	}
 	badge := win.RECT{Left: row.Left + v.dp(11), Top: mid - v.dp(13), Right: row.Left + v.dp(37), Bottom: mid + v.dp(13)}
 	v.appIcons.drawBadge(dc, badge, source, icon, p, v.dp)
-	tagWidth := labelWidth(dc, v.labelFont, tag) + v.dp(23)
+	tagWidth := labelWidth(dc, chipFont, tag) + v.dp(23)
 	chip := win.RECT{Left: row.Right - v.dp(14) - tagWidth, Right: row.Right - v.dp(14), Top: mid - v.dp(11), Bottom: mid + v.dp(11)}
 	drawSurface(dc, chip, v.dp(8), chipBG, chipBG)
-	drawLabel(dc, chip, tag, v.labelFont, chipColor, win.DT_VCENTER|win.DT_CENTER|win.DT_SINGLELINE|win.DT_NOPREFIX)
+	drawLabel(dc, chip, tag, chipFont, chipColor, win.DT_VCENTER|win.DT_CENTER|win.DT_SINGLELINE|win.DT_NOPREFIX)
 	flags := uint32(win.DT_VCENTER | win.DT_SINGLELINE | win.DT_END_ELLIPSIS | win.DT_NOPREFIX)
 	line := win.RECT{Left: badge.Right + v.dp(10), Right: chip.Left - v.dp(10), Top: mid - v.dp(18), Bottom: mid + v.dp(1)}
+	left := line.Left
+	if followed {
+		star := line
+		star.Right = star.Left + v.dp(17)
+		drawLabel(dc, star, "★", v.headingFont, p.Accent, flags)
+		line.Left = star.Right
+	}
 	drawLabel(dc, line, title, v.headingFont, p.Text, flags)
+	line.Left = left
+	if folderPath {
+		flags = flags&^win.DT_END_ELLIPSIS | win.DT_PATH_ELLIPSIS
+	}
 	line.Top, line.Bottom = mid+v.dp(1), mid+v.dp(19)
 	drawLabel(dc, line, summary, v.labelFont, p.Muted, flags)
 	if index+1 < len(v.visible) {
