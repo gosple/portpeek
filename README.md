@@ -44,8 +44,6 @@ PortPeek reads local TCP listener information without stopping processes or chan
 
 ### What’s new in 0.7.0?
 
-> These changes are on `main`. [Build from source](#build-from-source) to try them or [download the latest stable release](https://github.com/gosple/portpeek/releases/latest).
-
 - **Exact ports come first.** Search for `80` in the desktop app and port `80` appears before `8080` and `18080`.
 - **Open a project from the results.** Right-click to copy an address, port, or PID, or open the project folder in a terminal or editor.
 - **Check on followed services.** The Mac menu bar lists followed ports with no visible listener. If a refresh fails, you can still see when the last query succeeded.
