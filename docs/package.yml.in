@@ -1,0 +1,82 @@
+name: Verify and package PortPeek __VERSION__
+on:
+  push:
+    branches: ['codex/package-v__VERSION__-__SHORT__']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: __SHA__
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify source and run native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '__SHA__'
+          test "$(cat VERSION)" = '__VERSION__'
+          go version
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export JAVA_HOME="$(/usr/libexec/java_home)"
+            export PATH="$JAVA_HOME/bin:$PATH"
+            javac -version
+            bash scripts/test-macos-directory-groups.sh
+          fi
+          go test -mod=readonly -count=1 -v ./... | tee "$RUNNER_TEMP/go-test.log"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            grep -Fq -- '--- PASS: TestLiveJavaRelativeJar/workspace ' "$RUNNER_TEMP/go-test.log"
+            grep -Fq -- '--- PASS: TestLiveJavaRelativeJar/project ' "$RUNNER_TEMP/go-test.log"
+          fi
+          go vet -mod=readonly ./...
+          go mod verify
+          mkdir release
+      - name: Package CLI and Windows desktop
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/package.sh
+          ./scripts/package-windows-app.sh
+          test "$(dist/portpeek --version)" = 'portpeek __VERSION__'
+          cp dist/*.tar.gz dist/*.zip release/
+          cd release
+          test "$(ls -1 | wc -l)" -eq 8
+          sha256sum *.tar.gz *.zip | tee linux.sha256
+      - name: Build and verify the universal macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/package-macos-app.sh
+          cp dist/PortPeek___VERSION___macOS_universal.zip release/
+          ditto -x -k release/PortPeek___VERSION___macOS_universal.zip verify
+          app=verify/PortPeek.app
+          codesign --verify --deep --strict --all-architectures "$app"
+          xcrun lipo "$app/Contents/MacOS/PortPeek" -verify_arch arm64 x86_64
+          xcrun lipo "$app/Contents/Helpers/portpeek" -verify_arch arm64 x86_64
+          test "$("$app/Contents/Helpers/portpeek" --version)" = 'portpeek __VERSION__'
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = '__VERSION__'
+          for icon in node java python; do
+            cmp "assets/runtime-icons/$icon.png" "$app/Contents/Resources/runtime-icons/$icon.png"
+          done
+          cd release
+          shasum -a 256 *.zip | tee macos.sha256
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: portpeek-__VERSION__-${{ runner.os }}
+          path: release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2

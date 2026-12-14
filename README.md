@@ -163,6 +163,8 @@ go build .
 
 ---
 
+[Release process with GitHub Actions (中文)](docs/release.md)
+
 ## Roadmap
 
 - [ ] Package manager distribution via Homebrew, Scoop, and Winget

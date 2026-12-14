@@ -163,6 +163,8 @@ go build .
 
 ---
 
+[使用 GitHub Actions 构建和发布](docs/release.md)
+
 ## 后续规划（Roadmap）
 
 - [ ] 上架 Homebrew、Scoop 与 Winget 包管理器
