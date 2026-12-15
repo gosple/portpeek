@@ -40,6 +40,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     private var statusItem: NSStatusItem?
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var aboutWindow: NSWindow?
     private var appearanceObservation: NSKeyValueObservation?
     private var localClickMonitor: Any?
     private var outsideClickMonitor: Any?
@@ -248,7 +249,8 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         }, setDockVisible: { [weak self] visible in
             PortPeekApp.setDockVisible(visible)
             if let self, let window = self.settingsWindow { self.bringToFront(window) }
-        }, restart: { [weak self] language, onFailure in self?.restartForLanguage(language, onFailure: onFailure) })
+        }, restart: { [weak self] language, onFailure in self?.restartForLanguage(language, onFailure: onFailure) },
+           showAbout: { [weak self] in self?.showAbout() })
         let controller = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable]
@@ -256,6 +258,22 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         window.isReleasedWhenClosed = false
         window.center()
         settingsWindow = window
+        bringToFront(window)
+    }
+
+    @objc private func showAbout() {
+        popover.performClose(nil)
+        if let aboutWindow {
+            bringToFront(aboutWindow)
+            return
+        }
+        let controller = NSHostingController(rootView: AboutView())
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable]
+        window.title = String(localized: "About PortPeek")
+        window.isReleasedWhenClosed = false
+        window.center()
+        aboutWindow = window
         bringToFront(window)
     }
 
@@ -275,7 +293,7 @@ final class PortPeekDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     private func installMenus() {
         let menuBar = NSMenu()
         let app = NSMenu(title: "PortPeek")
-        app.addItem(withTitle: String(localized: "About PortPeek"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: String(localized: "About PortPeek"), action: #selector(showAbout), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: String(localized: "Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())

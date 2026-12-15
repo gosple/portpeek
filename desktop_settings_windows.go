@@ -85,14 +85,14 @@ func (s *desktopShell) refreshInterval() time.Duration {
 }
 
 type preferencesDialog struct {
-	shell              *desktopShell
-	hwnd               win.HWND
-	combos             [3]win.HWND
-	labels             [3]win.HWND
-	heading, version   win.HWND
-	sections           [2]win.HWND
-	hint, save, cancel win.HWND
-	fonts              [4]win.HFONT
+	shell                     *desktopShell
+	hwnd                      win.HWND
+	combos                    [3]win.HWND
+	labels                    [3]win.HWND
+	heading, version          win.HWND
+	sections                  [2]win.HWND
+	hint, save, cancel, about win.HWND
+	fonts                     [4]win.HFONT
 }
 
 func (d *preferencesDialog) windowProc(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
@@ -124,6 +124,9 @@ func (d *preferencesDialog) windowProc(hwnd win.HWND, msg uint32, w, l uintptr) 
 			return 0
 		case win.IDCANCEL:
 			win.ShowWindow(hwnd, win.SW_HIDE)
+			return 0
+		case aboutButtonID:
+			d.shell.openAbout()
 			return 0
 		}
 	case win.WM_CLOSE:
@@ -231,8 +234,9 @@ func (d *preferencesDialog) createControls() bool {
 	d.hint = create("STATIC", tr("Language changes take effect the next time PortPeek starts.", "语言设置在下次启动 PortPeek 时生效。"), win.SS_NOPREFIX|win.SS_CENTERIMAGE, 0)
 	d.save = create("BUTTON", tr("Save", "保存"), win.WS_TABSTOP|win.BS_DEFPUSHBUTTON, win.IDOK)
 	d.cancel = create("BUTTON", tr("Cancel", "取消"), win.WS_TABSTOP|win.BS_PUSHBUTTON, win.IDCANCEL)
+	d.about = create("BUTTON", tr("About PortPeek", "关于 PortPeek"), win.WS_TABSTOP|win.BS_PUSHBUTTON, aboutButtonID)
 	return d.heading != 0 && d.version != 0 && d.sections[0] != 0 && d.sections[1] != 0 &&
-		d.hint != 0 && d.save != 0 && d.cancel != 0
+		d.hint != 0 && d.save != 0 && d.cancel != 0 && d.about != 0
 }
 
 // Paint the closed field. The native combo still owns its list, focus,
@@ -364,6 +368,7 @@ func (d *preferencesDialog) layout() {
 	move(d.hint, m.rect(30, 244, m.width-30, 265), d.fonts[3])
 	move(d.save, m.rect(m.width-190, m.height-41, m.width-108, m.height-11), d.fonts[0])
 	move(d.cancel, m.rect(m.width-100, m.height-41, m.width-18, m.height-11), d.fonts[0])
+	move(d.about, m.rect(18, m.height-41, 150, m.height-11), d.fonts[0])
 	for _, font := range old {
 		if font != 0 {
 			win.DeleteObject(win.HGDIOBJ(font))

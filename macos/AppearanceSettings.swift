@@ -35,6 +35,7 @@ struct AppearanceSettingsView: View {
     let apply: (PortAppearance) -> Void
     let setDockVisible: (Bool) -> Void
     let restart: (PortLanguage, @escaping () -> Void) -> Void
+    let showAbout: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -72,10 +73,16 @@ struct AppearanceSettingsView: View {
                 .font(.callout).foregroundStyle(PortTheme.muted)
             Divider()
             Toggle("Show in Dock", isOn: $showInDock)
-            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                Divider()
-                Text("Version \(version)")
-                    .font(.callout).foregroundStyle(PortTheme.muted)
+            Divider()
+            HStack {
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Version \(version)")
+                        .font(.callout).foregroundStyle(PortTheme.muted)
+                }
+                Spacer()
+                Button("About PortPeek") { showAbout() }
+                    .buttonStyle(.link)
+                    .font(.callout)
             }
         }
         .padding(20).frame(width: 400)

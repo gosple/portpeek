@@ -24,6 +24,7 @@ const (
 	menuShow     = 1901
 	menuSettings = 1902
 	menuExit     = 1903
+	menuAbout    = 1904
 	trayRetry    = 1
 	refreshTimer = 2
 )
@@ -64,6 +65,7 @@ type desktopShell struct {
 	panel                     *trayPanel
 	settings                  desktopPreferences
 	settingsDialog            *preferencesDialog
+	aboutDialog               *aboutDialog
 	dark                      bool
 	watchKey                  string
 	closing                   bool
@@ -409,6 +411,8 @@ func (s *desktopShell) windowProc(hwnd win.HWND, message uint32, wParam, lParam 
 				s.show("")
 			case menuSettings:
 				s.openSettings()
+			case menuAbout:
+				s.openAbout()
 			case menuExit:
 				win.DestroyWindow(hwnd)
 			}
@@ -589,6 +593,7 @@ func (s *desktopShell) trayMenu(point win.POINT) {
 	appendDesktopItem(menu, menuShow, tr("Open main window", "打开主窗口"), 0)
 	appendDesktopItem(menu, menuSettings, tr("Settings…", "设置…"), 0)
 	appendDesktopItem(menu, menuExit, tr("Quit PortPeek", "退出 PortPeek"), 0)
+	appendDesktopItem(menu, menuAbout, tr("About PortPeek", "关于 PortPeek"), 0)
 	point, align, params := s.menuAnchor(point)
 	s.tracking = true
 	win.SetForegroundWindow(s.hwnd)

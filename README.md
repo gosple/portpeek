@@ -42,8 +42,9 @@ Search by port in the Mac menu bar or **All listeners** on Windows. In a termina
 
 PortPeek reads local TCP listener information without stopping processes or changing network settings.
 
-### What’s new in 0.7.0?
+### What’s new in 0.7.1?
 
+- **About PortPeek.** Open **About PortPeek** from the app menu on Mac or the tray menu on Windows (also at the bottom of Settings) to see the version, project links, and the MIT license.
 - **Exact ports come first.** Search for `80` in the desktop app and port `80` appears before `8080` and `18080`.
 - **Open a project from the results.** Right-click to copy an address, port, or PID, or open the project folder in a terminal or editor.
 - **Check on followed services.** The Mac menu bar lists followed ports with no visible listener. If a refresh fails, you can still see when the last query succeeded.
@@ -88,6 +89,8 @@ go install github.com/gosple/portpeek@latest
 - **Windows**: Run `PortPeek.exe` and add a TCP port or project folder to **Watchlist**. Click the tray icon to see which targets have listeners and who owns them. Double-click to open the main window, or search **All listeners** for another port.
 
 PortPeek supports English and Simplified Chinese. The desktop apps follow your display language by default. On Mac, click the gear icon or press `⌘,`, choose **English** or **简体中文** under **Language / 语言**, and restart PortPeek to apply your choice.
+
+Open **About PortPeek** from the app menu on Mac or the tray menu on Windows (also at the bottom of Settings) to see the version, project links, and the MIT license.
 
 ### 2. Terminal TUI (`portpeek`)
 

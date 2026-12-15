@@ -57,6 +57,9 @@ func (s *desktopShell) applyAppearance() {
 	if s.settingsDialog != nil {
 		windowsToStyle = append(windowsToStyle, s.settingsDialog.hwnd)
 	}
+	if s.aboutDialog != nil {
+		windowsToStyle = append(windowsToStyle, s.aboutDialog.hwnd)
+	}
 	if s.panel != nil {
 		windowsToStyle = append(windowsToStyle, s.panel.hwnd)
 	}
